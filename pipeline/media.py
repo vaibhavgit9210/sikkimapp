@@ -46,7 +46,11 @@ def _boxed_ok() -> bool:
     global box_note
     private = pathlib.Path(tempfile.mkdtemp(prefix="sikkim-probe-"))        # only this user can enter: stands for the secrets
     (private / "secret").write_text("x")
-    checks = (f'test "$(id -u)" = {NOBODY} && ! cat "$1" 2>/dev/null && test "$(grep -c : /proc/net/dev)" = 1 '
+    # No way out is checked as "not one route, for either kind of address", not as "no device but lo": a machine
+    # whose kernel adds an unused tunnel device to every new network would fail that for no reason, and since
+    # no box means no video, a wrong no here would cost every night.
+    checks = (f'test "$(id -u)" = {NOBODY} && ! cat "$1" 2>/dev/null '
+              '&& test "$(wc -l < /proc/net/route)" = 1 && ! grep -qv " lo$" /proc/net/ipv6_route 2>/dev/null '
               "&& ! ls /run/* >/dev/null 2>&1 && ! sudo -n true 2>/dev/null && ffmpeg -version >/dev/null")
     try:
         for attempt in range(2):        # a second try, so that one slow start of the machine is not taken for a refusal

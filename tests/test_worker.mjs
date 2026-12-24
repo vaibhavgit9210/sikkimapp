@@ -8,10 +8,11 @@ crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(Buffer.from(a), Buffer
 const worker = (await import("../worker/worker.js")).default;
 
 const calls = [];                       // every request the worker made to GitHub or Telegram
-const outside = { runs: () => Response.json({ workflow_runs: [] }), telegram: () => Response.json({ ok: true }) };      // what GitHub and Telegram answer
+const started = () => new Response(null, { status: 204 });
+const outside = { runs: () => Response.json({ workflow_runs: [] }), telegram: () => Response.json({ ok: true }), dispatch: started };      // what GitHub and Telegram answer
 globalThis.fetch = async (url, init = {}) => {
   calls.push({ url: String(url), body: init.body ? JSON.parse(init.body) : null, auth: init.headers && init.headers.authorization });
-  if (String(url).includes("/dispatches")) return new Response(null, { status: 204 });
+  if (String(url).includes("/dispatches")) return outside.dispatch();
   if (String(url).includes("/runs")) return outside.runs();
   return outside.telegram();
 };
@@ -253,6 +254,83 @@ p = await openPage("#k=" + OTHER, REAL, OTHER);
 check("page: a new key the worker accepts replaces the old one (after setup is run again)", p.key === OTHER && !p.locked);
 await p.press();
 check("page:   and the buttons use it", p.tried[p.tried.length - 1][0] === OTHER);
+
+// ---- videos on request are counted at the door, in India's days ----
+const realNow = Date.now;
+const at = (when) => void (Date.now = () => Date.parse(when));
+const c = full();
+const press = () => ask(c, "POST", "/api", { headers: { authorization: "Bearer " + KEYS.WEB_KEY }, body: { say: "/make today" } });
+at("2026-12-27T10:00:00+05:30");
+let begun = 0;
+for (let i = 0; i < 6; i++) { await press(); begun += made().length; }
+check("cap: six requests in a day are started and counted", begun === 6 && c.STORE.map.get("asked").value === "2026-12-27 6");
+r = await press();
+check("cap: the seventh is answered in fixed words and nothing is started", r.status === 200 && made().length === 0 && /limit for one day/.test(JSON.parse(r.text).text));
+r = await ask(c, "POST", "/tg", tgUpdate("/make latest"));
+check("cap: the same through the bot, whatever day is asked for", made().length === 0 && /limit for one day/.test(sent()[0].body.text));
+r = await ask(c, "POST", "/tg", tgUpdate("/status"));
+check("cap: asking for the status is not a request for a video", !/limit/.test(sent()[0].body.text));
+at("2026-12-27T23:59:00+05:30");
+await press();
+check("cap: one minute before midnight in India it is still the same day", made().length === 0);
+at("2026-12-28T00:01:00+05:30");
+await press();
+check("cap: after midnight in India the count starts again", made().length === 1 && c.STORE.map.get("asked").value === "2026-12-28 1");
+outside.dispatch = () => new Response(null, { status: 403 });
+r = await press();
+check("cap: a start that GitHub refused is not counted", /refused/.test(JSON.parse(r.text).text) && c.STORE.map.get("asked").value === "2026-12-28 1");
+outside.dispatch = started;
+for (const junk of ["", "x", "2026-12-28", "2026-12-28 -5", "2026-12-28 1e9", "2026-12-28 seven", "yesterday 6"]) {
+  c.STORE.map.set("asked", { value: junk });
+  await press();
+  check(`cap: a count note that is not today's count (${JSON.stringify(junk)}) counts as none, and the door still works`, made().length === 1 && c.STORE.map.get("asked").value === "2026-12-28 1");
+}
+c.STORE.map.set("asked", { value: "2026-12-28 999" });
+await press();
+check("cap: a count note over the limit shuts the door for that day, it cannot open it", made().length === 0);
+const noCount = full();
+noCount.STORE.put = async () => { throw new Error("KV PUT failed: 429 Too Many Requests"); };
+r = await ask(noCount, "POST", "/api", { headers: { authorization: "Bearer " + KEYS.WEB_KEY }, body: { say: "/make today" } });
+check("cap: when the count cannot be written the started job is still reported as started (the job counts again itself)", made().length === 1 && /^Starting on today/.test(JSON.parse(r.text).text));
+noCount.STORE.get = async () => { throw new Error("KV GET failed"); };
+r = await ask(noCount, "POST", "/api", { headers: { authorization: "Bearer " + KEYS.WEB_KEY }, body: { say: "/make today" } });
+check("cap: when the count cannot be read nothing is started", made().length === 0 && r.status === 500);
+
+// ---- the store is busy ----
+const busyEnv = full();
+busyEnv.STORE.put = async () => { throw new Error("KV PUT failed: 429 Too Many Requests"); };
+r = await ask(busyEnv, "PUT", "/store/state", { headers: { authorization: "Bearer " + KEYS.STORE_KEY }, body: "sealed" });
+check("store: a write Cloudflare will not take just now is answered 'come back later', not with a crash", r.status === 503 && r.text === "busy");
+
+// ---- the midnight clock ----
+const n = full();
+const clock = { waiting: [], waitUntil(promise) { this.waiting.push(promise); } };
+const tick = async (env) => { calls.length = 0; clock.waiting = []; await worker.scheduled({}, env, clock); await Promise.all(clock.waiting); };
+at("2026-12-28T00:00:00+05:30");
+await tick(n);
+check("clock: midnight starts the nightly job on main and says nothing", made().length === 1 && JSON.stringify(made()[0].body) === JSON.stringify({ ref: "main", inputs: { mode: "nightly", day: "" } }) && sent().length === 0);
+check("clock: the nightly start is not counted as a request", !n.STORE.map.has("asked"));
+outside.dispatch = () => new Response(null, { status: 401 });
+await tick(n);
+check("clock: when GitHub will not start it, the owner is told, in the app's own words", sent().length === 1 && /could not start tonight/.test(sent()[0].body.text) && String(sent()[0].body.chat_id) === KEYS.TG_CHAT
+      && !secretOnes.some((k) => JSON.stringify(sent()[0].body).includes(k)));
+await tick(n);
+check("clock:   once a day, not at every try", made().length === 1 && sent().length === 0);
+at("2026-12-29T00:00:00+05:30");
+await tick(n);
+check("clock:   and again the next night", sent().length === 1);
+outside.dispatch = () => { throw new Error("network down"); };
+at("2026-12-30T00:00:00+05:30");
+await tick(n);
+check("clock: no answer from GitHub at all is told the same way, not thrown", sent().length === 1);
+outside.dispatch = () => new Response(null, { status: 401 });
+await tick(bare());
+check("clock: a worker with no secrets yet tries, is refused, and has nobody to tell", made().length === 1 && sent().length === 0);
+outside.dispatch = started;
+at("2027-01-07T00:00:00+05:30");
+await tick(n);
+check("clock: after the trip window it starts nothing", made().length === 0 && sent().length === 0);
+Date.now = realNow;
 
 console.log("PROBLEMS:", problems.length ? problems : "none");
 process.exit(problems.length ? 1 : 0);

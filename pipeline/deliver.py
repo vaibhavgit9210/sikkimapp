@@ -29,7 +29,7 @@ class Telegram:
         raise RuntimeError(f"Telegram {method} failed: {last}")
 
     def say(self, text: str) -> None:
-        print(f"[telegram] message, {len(text)} characters")     # never the words: job logs may be public
+        print("[telegram] message")     # never the words, nor how many: job logs may be public, and a length tells how much was shot
         for start in range(0, len(text), 4000):
             self._post("sendMessage", 60, json={"chat_id": self.chat, "text": text[start:start + 4000],
                                                 "disable_web_page_preview": True})

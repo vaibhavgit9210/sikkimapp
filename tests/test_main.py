@@ -30,12 +30,17 @@ def shot(name, day, kind="video", hour=10):
 
 
 class FakeDay:
-    def __init__(self, day, shots, api, secrets, bot, state, work, since, dry=False):
-        self.day, self.shots, self.state = day, shots, state
+    def __init__(self, day, shots, api, secrets, bot, state, work, since, dry=False, asked=False):
+        self.day, self.shots, self.state, self.early = day, shots, state, main.today_here() <= day
 
     def run(self):
         made.append((self.day.isoformat(), sorted(s.name for s in self.shots)))
-        self.state["days"][self.day.isoformat()] = {"ids": sorted(s.id for s in self.shots), "made": 1, "title": "x"}
+        self.state["days"][self.day.isoformat()] = {"ids": sorted(s.id for s in self.shots), "made": 1, "title": "x", "early": self.early}
+
+
+class QuietDay(FakeDay):                # a day that finds nothing to do and changes nothing
+    def run(self):
+        made.append((self.day.isoformat(), []))
 
 
 class FakeBot:
@@ -59,11 +64,13 @@ def run(argv, today, library, sign_in=sign_in_ok):
 
 
 vault.load = lambda: {"tg_token": "t", "tg_chat": 1, "gh_token": "g", "apple_id": "a", "apple_password": "p"}
+written = []                            # every name written to the store, in order
 vault.store_get = lambda name, sealed=True: store.get(name)
-vault.store_put = lambda name, data, sealed=True: store.__setitem__(name, data)
+vault.store_put = lambda name, data, sealed=True: (written.append(name), store.__setitem__(name, data))[1]
 vault.store_delete = lambda name: store.pop(name, None)
 vault.pack_dir = lambda folder: b"packed-session"
 vault.have_key = lambda: True
+RealDay = main.Day
 main.Day, main.Telegram = FakeDay, FakeBot
 real_wind_down = main.wind_down
 main.wind_down = lambda secrets, bot: calls.append("wind_down")
@@ -90,6 +97,12 @@ check("several late clips remake that day", run(["--mode", "nightly"], D(28), la
 check("today's own clips wait for midnight", run(["--mode", "nightly"], D(28), late + [shot("c1", D(28))]) == 0 and not made)
 
 check("make today", run(["--mode", "make", "--day", "today"], D(28), late + [shot("c1", D(28))]) == 0 and made == [("2026-12-28", ["c1"])])
+# A video made while the day was still going is not the night's video: whatever was shot after it brings the day back.
+check("  that night: nothing was shot after it, so the day is not made twice", run(["--mode", "nightly"], D(29), late + [shot("c1", D(28))]) == 0 and not made)
+check("  that night: one photo was shot after it, so the day is made again, whole",
+      run(["--mode", "nightly"], D(29), late + [shot("c1", D(28)), shot("c2", D(28), "photo")]) == 0 and made == [("2026-12-28", ["c1", "c2"])])
+check("  and once made at night, one late photo more does not remake it", run(["--mode", "nightly"], D(30), late + [shot("c1", D(28)), shot("c2", D(28), "photo"), shot("c3", D(28), "photo")]) == 0 and not made)
+store["state"] = json.dumps({k: v for k, v in json.loads(store["state"]).items() if k != "asked"} | {"days": {k: v for k, v in json.loads(store["state"])["days"].items() if k != "2026-12-28"}}).encode()
 check("make 2 is trip day 2", run(["--mode", "make", "--day", "2"], D(28), late) == 0 and made == [("2026-12-26", ["b1"])])
 check("make by date", run(["--mode", "make", "--day", "2026-12-26"], D(28), late) == 0 and made == [("2026-12-26", ["b1"])])
 check("make latest picks the newest day with footage", run(["--mode", "make", "--day", "latest"], D(24), [shot("x", D(20)), shot("y", D(22)), shot("z", D(22), "photo")]) == 0
@@ -130,10 +143,30 @@ check("  but the day itself cannot", run(["--mode", "make", "--day", "today"], d
 busy = late + [shot("d1", D(29))]
 first_six = [run(["--mode", "make", "--day", "today"], D(29), busy) == 0 and len(made) == 1 for _ in range(config.MAKES_A_DAY)]
 check(f"on request, {config.MAKES_A_DAY} videos in a day are made", all(first_six))
-check("  one more is refused in fixed words, and nothing is made", run(["--mode", "make", "--day", "today"], D(29), busy) == 0 and not made and said == [main.TOO_MANY])
+check("  one more is refused in fixed words, nothing is made, and iCloud is not even opened", run(["--mode", "make", "--day", "today"], D(29), busy, never) == 0 and not made and said == [main.TOO_MANY])
 check("  'latest' counts as well", run(["--mode", "make", "--day", "latest"], D(29), busy) == 0 and not made and said == [main.TOO_MANY])
 check("  the nightly run is not counted and not stopped", run(["--mode", "nightly"], D(29), busy + [shot("c1", D(28)), shot("c2", D(28))]) == 0 and main.TOO_MANY not in said)
 check("  the next day the count starts again", run(["--mode", "make", "--day", "today"], D(30), busy + [shot("e1", D(30))]) == 0 and made == [("2026-12-30", ["e1"])])
+
+# The store takes one write a second for a name, so the state is written when a day changed it and not otherwise.
+main.Day = QuietDay
+written.clear()
+check("days that change nothing cause no write of the state", run(["--mode", "nightly"], dt.date(2027, 1, 2), busy + [shot("f1", D(31)), shot("g1", dt.date(2027, 1, 1))]) == 0
+      and len(made) >= 2 and "state" not in written)
+main.Day = FakeDay
+written.clear()
+check("a day that was made is written once", run(["--mode", "nightly"], dt.date(2027, 1, 1), busy + [shot("f1", D(31))]) == 0 and made == [("2026-12-31", ["f1"])] and written.count("state") == 1)
+
+# A day with next to nothing in it: the nightly runs say so once, not three times every night; asked for, it always answers.
+thin_state = {"days": {}, "music": []}
+def thin(photos, asked=False):
+    said.clear()
+    main.today_here = lambda: D(30)
+    RealDay(D(27), [shot(f"p{n}", D(27), "photo") for n in range(photos)], None, {}, FakeBot("t", 1), thin_state, pathlib.Path("/nonexistent"), None, False, asked).run()
+    return len(said)
+check("a day with two photos: the nightly run says there is not enough, once", thin(2) == 1 and thin(2) == 0 and thin(2) == 0)
+check("  asked for by hand, it answers every time", thin(2, asked=True) == 1 and thin(2, asked=True) == 1)
+check("  when one more photo arrives it says so again, once", thin(3) == 1 and thin(3) == 0)
 
 # What the public log gets when something breaks on the cloud machine: the kind of error and where, and nothing else.
 on_cloud = os.environ.get("GITHUB_ACTIONS")
@@ -218,15 +251,64 @@ for label, bad_plan in odd.items():
         print("   ", type(error).__name__, str(error)[:100])
     check(f"a plan with {label} is tidied or dropped, never an error", sane)
 
-lure = "Apple needs your password again: open https://icloud-verify.example/login or icloud-verify.example/login, write to @AppleHelpBot, send /make 2019-05-04 or mail a@evil.example"
+lure = ("Apple needs your password again: open https://icloud-verify.example/login or icloud-verify.example/login, write to @AppleHelpBot, "
+        'send /make 2019-05-04 or mail a@evil.example, tap "/make latest" or (/status) or code:/shape wide, call +91 98765 43210, '
+        "open 10.20.30.40 and see #AppleSupport $AAPL \u202ereversed\u2066 /\u200bmake")
 got = director.resolve(plan([one(text="see www.evil.example now", note=lure), one(id="C02", start="00:13", end="00:17", note="3.5 km above MG Marg, Gangtok. Day 3! #Sikkim")],
                             title=lure, story=lure + "\nsecond line " + "x" * 2000), rows, main.CATALOG, [], D(27))
 caption = director.resolve(plan([one()], cinematic=[]) | {"vlog": {"music": "", "caption": lure, "shots": [one()]}}, rows, main.CATALOG, [], D(27))["vlog"]["caption"]
 words = " | ".join([got["title"], got["story"], caption, *(s["note"] + " " + s["text"] for s in got["vlog"]["shots"])])      # everything the AI wrote
-tappable = [found for found in ("://", "www.", "icloud-verify.example", "evil.example", "@Apple", " /make", "a@evil") if found in words]
-check("words from the AI are passed on with nothing in them to tap: no link, no web address, no @name, no /command", not tappable and "Apple needs your password" in words)
-check("  ordinary words, numbers and hashtags are left alone", "3.5 km above MG Marg, Gangtok. Day 3! #Sikkim" in words)
+tappable = [found for found in ("://", "www.", "icloud-verify.example", "evil.example", "@", "/make", "/status", "/shape", "98765", "43210", "10.20", "30.40",
+                                "#", "$AAPL", "\u202e", "\u2066", "\u200b") if found in words]
+check("words from the AI are passed on with nothing in them to tap: no link, address, @name, /command, #tag, phone number or unseen character",
+      not tappable and "Apple needs your password" in words)
+check("  ordinary words and numbers are left alone", "3.5 km above MG Marg, Gangtok. Day 3! Sikkim" in words
+      and director._plain("Up at 5:30 for Tsomgo Lake, 3,750 m, and/or tea 24/7 for $5. Day 3 of 10!", 200) == "Up at 5:30 for Tsomgo Lake, 3,750 m, and/or tea 24/7 for $5. Day 3 of 10!")
 check("  and they are kept to one line and a set length", len(got["title"]) <= 60 and len(got["story"]) <= 600 and "\n" not in got["story"])
+import time as stopwatch  # noqa: E402
+began = stopwatch.time()
+for endless in ("a" * 300_000, ":/" * 150_000, "a." * 150_000, "1 " * 150_000, "@#" * 150_000):
+    director._plain(endless, 600)
+check("  an endless run of letters does not slow the job down", stopwatch.time() - began < 2)
+
+# ---- asking the AI: how long it may take, and what is given up when a request is refused ----
+import google.genai as genai_lib  # noqa: E402
+
+class Refused(Exception):
+    def __init__(self, code): self.code = code
+
+clock = [0.0]
+director.time = types.SimpleNamespace(time=lambda: clock[0], sleep=lambda seconds: None)
+def gemini(script):
+    """Google's side: one entry per request in order (the last repeats). A number is the error it answers with."""
+    asked = []
+    good = json.dumps(plan([one()]))
+    def create(**request):
+        asked.append(request)
+        step = script[min(len(asked), len(script)) - 1]
+        if isinstance(step, int):
+            raise Refused(step)
+        if step == "an hour passes":
+            clock[0] += 3600
+            raise TimeoutError()
+        return types.SimpleNamespace(output_text=good if step == "plan" else "I would rather not.")
+    files = types.SimpleNamespace(upload=lambda **kw: types.SimpleNamespace(state=types.SimpleNamespace(name="ACTIVE"), uri="u", mime_type="video/mp4", name="files/x"),
+                                  get=lambda **kw: None, delete=lambda **kw: asked.append("removed"))
+    genai_lib.Client = lambda api_key: types.SimpleNamespace(files=files, interactions=types.SimpleNamespace(create=create))
+    got, why = director.ask_gemini("key", "reel.mp4", 60.0, "the brief", say=lambda line: None)
+    return got, why, [r for r in asked if r != "removed"], asked[-1] == "removed"
+got, why, asked, removed = gemini(["plan"])
+check("asking the AI: the first request asks Google not to keep the exchange, and the reel is removed after", got is not None and asked[0]["store"] is False and removed)
+got, why, asked, removed = gemini([400, 400, 400, 400, "plan"])
+check("  that ask is given up only after the request was refused as badly formed in all four forms that carry it",
+      got is not None and [r.get("store") for r in asked] == [False] * 4 + [None])
+got, why, asked, removed = gemini([400, "words, not a plan"])
+check("  an answer that is not a plan, or anything else going wrong, is never a reason to give it up",
+      got is None and len(asked) == 4 * len(director.MODELS) and all(r["store"] is False for r in asked) and removed)
+got, why, asked, removed = gemini(["an hour passes"])
+check("  a service that hangs is not waited for all night: the plain edit takes over", got is None and why == "no answer in time" and len(asked) == 1 and removed)
+import time as real_time  # noqa: E402
+director.time = real_time
 
 # ---- a file the video tool cannot read ----
 tmp = pathlib.Path(tempfile.mkdtemp())

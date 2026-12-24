@@ -5,6 +5,8 @@ const REPO = "vaibhavgit9210/sikkimapp";
 const WORKFLOW = "make.yml";
 // The clock stops a few days after the trip so nothing runs forever.
 const CLOCK_ENDS = Date.parse("2027-01-07T00:00:00+05:30");
+// Videos on request in one day (the same number as MAKES_A_DAY in pipeline/config.py, where the job counts again).
+const MAKES_A_DAY = 6;
 
 const HELP = [
   "What I understand:",
@@ -33,9 +35,24 @@ export default {
     return out;
   },
   async scheduled(event, env, ctx) {
-    if (Date.now() < CLOCK_ENDS) ctx.waitUntil(dispatch(env, "nightly", ""));
+    if (Date.now() < CLOCK_ENDS) ctx.waitUntil(nightly(env));
   },
 };
+
+// The date in India, where the trip's days begin and end.
+const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+
+// The night's start. If GitHub will not take it, the owner hears of it (once a day) instead of nothing.
+async function nightly(env) {
+  if (await dispatch(env, "nightly", "").catch(() => false)) return;
+  if (!env.TG_TOKEN || !env.TG_CHAT) return;
+  if ((await env.STORE.get("told-start").catch(() => null)) === today()) return;
+  await tg(env, "sendMessage", { chat_id: env.TG_CHAT, text:
+    "I could not start tonight's video job: GitHub did not accept the request. GitHub also starts it by itself later in the night, " +
+    "so the video may still come. If this happens again tomorrow, the GitHub token has probably stopped working: " +
+    "at the Mac, run tools/setup.py github" }).catch(() => null);
+  await env.STORE.put("told-start", today()).catch(() => null);
+}
 
 // On every reply: https from now on, no framing, no caching, no indexing, and nothing may load or run
 // unless a reply says so itself (only the page does, for its own script and style).
@@ -81,7 +98,11 @@ async function store(req, env, name) {
     return value ? new Response(value) : new Response("", { status: 404 });
   }
   if (req.method === "PUT") {
-    await env.STORE.put(name, await req.arrayBuffer());
+    try {
+      await env.STORE.put(name, await req.arrayBuffer());
+    } catch {       // Cloudflare takes one write a second for a name: the job is told to come back, it tries again
+      return new Response("busy", { status: 503 });
+    }
     return new Response("ok");
   }
   if (req.method === "DELETE") {
@@ -142,9 +163,14 @@ async function command(text, env) {
     case "/make": {
       const day = arg || "today";
       if (!DAY.test(day)) return "Say /make, /make yesterday, /make latest, /make 3 (trip day) or /make 2026-12-27.";
-      return (await dispatch(env, "make", day))
-        ? `Starting on ${day === "latest" ? "your most recent footage" : day}. I will message you as it goes; a video usually takes 10 to 30 minutes.`
-        : "GitHub refused to start the job. Try /status in a minute.";
+      // Counted here at the door as well as in the job, so that whoever got hold of the button or the chat
+      // cannot start run after run: past the day's number nothing is started at all.
+      const [date, count] = ((await env.STORE.get("asked")) || "").split(" ");
+      const asked = date === today() && /^\d{1,3}$/.test(count) ? Number(count) : 0;
+      if (asked >= MAKES_A_DAY) return TOO_MANY;
+      if (!(await dispatch(env, "make", day))) return "GitHub refused to start the job. Try /status in a minute.";
+      await env.STORE.put("asked", `${today()} ${asked + 1}`).catch(() => null);      // the job is started either way, and it counts again itself
+      return `Starting on ${day === "latest" ? "your most recent footage" : day}. I will message you as it goes; a video usually takes 10 to 30 minutes.`;
     }
     case "/status":
       return status(env);
@@ -158,6 +184,7 @@ async function command(text, env) {
 }
 
 const OOPS = "Something went wrong on my side. Try again in a minute.";
+const TOO_MANY = `That is ${MAKES_A_DAY} requests today, which is the limit for one day. The nightly video is not affected, and you can ask again after midnight.`;
 
 // ---- Telegram ----
 function tg(env, method, body) {

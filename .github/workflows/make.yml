@@ -12,9 +12,10 @@ on:
         description: "for make: today, yesterday, a trip day number, or a date like 2026-12-27"
         default: ""
   schedule:
-    # 02:30 India time. The worker starts the real midnight run on the dot; this is only
+    # 02:47 India time. The worker starts the real midnight run on the dot; this is only
     # a backup in case that call never arrived. It does nothing if the day is already made.
-    - cron: "0 21 * * *"
+    # Not on the hour: that is when GitHub is busiest and lets schedules slip (the first night's, at 02:30, never ran).
+    - cron: "17 21 * * *"
 
 # One run at a time: two would fight over the same iCloud session.
 concurrency:

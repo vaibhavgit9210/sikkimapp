@@ -15,6 +15,7 @@ import pathlib
 import re
 import shutil
 import tarfile
+import time
 
 import requests
 from cryptography.exceptions import InvalidTag
@@ -105,10 +106,26 @@ def derived(label: str) -> str:
 
 # --- the worker's store (sealed blobs only) ---
 
+STORE_PAUSE = 2.0       # seconds between tries at the store
+
+
 def _store(method: str, name: str, **kw) -> requests.Response:
-    return requests.request(
-        method, f"{config.WORKER_URL}/store/{name}",
-        headers={"Authorization": f"Bearer {derived('store')}"}, timeout=60, **kw)
+    """One call to the worker's store. Cloudflare takes one write a second for a name and has its off moments,
+    so a busy or broken answer, or a connection that drops, gets two more tries a little later before it counts.
+    A call that got no answer in a whole minute is not asked again: that would only cost more of the night."""
+    for last in (False, False, True):
+        try:
+            reply = requests.request(
+                method, f"{config.WORKER_URL}/store/{name}",
+                headers={"Authorization": f"Bearer {derived('store')}"}, timeout=60, **kw)
+            if last or (reply.status_code != 429 and reply.status_code < 500):
+                return reply
+        except requests.Timeout:
+            raise
+        except requests.ConnectionError:
+            if last:
+                raise
+        time.sleep(STORE_PAUSE)
 
 
 def store_get(name: str, sealed: bool = True) -> bytes | None:

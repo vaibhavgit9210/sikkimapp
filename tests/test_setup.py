@@ -11,6 +11,7 @@ import getpass
 import importlib.util
 import json
 import pathlib
+import signal
 import sys
 import tempfile
 import types
@@ -36,7 +37,14 @@ vault._keychain = Keychain
 vault.PRIVATE, vault.VAULT_FILE, vault.SESSION = tmp, tmp / "private" / "vault.enc", tmp / "session"
 vault.SESSION_FILE, vault.SETUP_LOG = tmp / "private" / "session.enc", tmp / "private" / "setup.log"
 github_key = public.PrivateKey.generate()
-seen = {"requests": [], "ran": [], "secret": None, "dispatch": None, "asked": 0}
+seen = {"requests": [], "sent": [], "ran": [], "secret": None, "dispatch": None, "asked": 0}
+# Stand-ins shaped like the real things: the shape is all setup can check before it sends one anywhere.
+BOT, GEMINI = "1234567890:AAH" + "x" * 32, "AIza" + "g" * 35
+GH, GH_NEW = "github_pat_" + "a" * 40, "github_pat_" + "c" * 40
+GH_READ, GH_ACTIONS = "github_pat_" + "r" * 30 + "_readonly", "github_pat_" + "b" * 30 + "_actions_only"      # cannot start the job; can do nothing else
+GH_STRAY = "github_pat_" + "s" * 40                     # a GitHub token still on the clipboard at the wrong prompt
+real_store_get, real_store = vault.store_get, vault._store
+vault.store_get = lambda name, sealed=True: b"{}"       # the worker gives back what it was sent
 
 
 class Reply:
@@ -47,7 +55,8 @@ class Reply:
 
 def fake_request(method):
     def call(url, **kw):
-        seen["requests"].append((method, url.split("?")[0].replace("bot123:ABC", "bot<t>")))
+        seen["requests"].append((method, url.split("?")[0].replace("bot" + BOT, "bot<t>")))
+        seen["sent"].append(json.dumps([url, kw], default=str))          # everything that left for an outside service
         if "getMe" in url: return Reply({"ok": True, "result": {"username": "trip_bot"}})
         if "getUpdates" in url: return Reply({"ok": True, "result": [       # a stranger finds the bot first; the owner sends the number
             {"update_id": 6, "message": {"text": "/start", "chat": {"id": 666, "type": "private", "first_name": "Stranger"}}},
@@ -65,6 +74,8 @@ def fake_request(method):
             seen["secret"] = kw["json"]; return Reply(status=201)
         if url.endswith("/dispatches"):
             seen["dispatch"] = kw["json"]; return Reply(status=204)
+        if url.endswith("/enable"):                 # a harmless write: only a token with Actions read and write may
+            return Reply(status=403 if kw["headers"]["Authorization"].endswith("readonly") else 204)
         if "api.github.com" in url: return Reply({"private": False})
         raise AssertionError(f"unexpected request {url}")
     return call
@@ -86,7 +97,10 @@ typed, hidden = [], []                  # what the owner types at the prompts, a
 def answers(plain, secret): typed[:], hidden[:] = plain, secret
 builtins.input = lambda prompt="": typed.pop(0)
 getpass.getpass = lambda prompt="": hidden.pop(0)
-answers(["me@example.com", "123456", ""], ["apple-pass", "123:ABC", "gemini-key", "github_pat_x", "", ""])     # Enter: do not keep the password
+# The owner pastes the Apple password into every later prompt by mistake before pasting the right thing, types a word
+# where Enter was wanted, and first makes a token that can read the job but not start it. Enter: do not keep the password.
+answers(["me@example.com", "123456", ""], ["apple-pass", "apple-pass", "hunter2", GEMINI, BOT, "apple-pass", BOT, GH_STRAY, GEMINI,
+                                          "apple-pass", BOT, GEMINI, GH_READ, GH, "done", "apple-pass", "", ""])
 asked = []
 def fake_sign_in(apple_id, password, session, get_code, say=print):
     session.mkdir(parents=True, exist_ok=True)
@@ -104,7 +118,15 @@ def check(label, ok):
 load_setup([]).main()
 secrets = json.loads(vault.unseal(vault.VAULT_FILE.read_bytes(), "vault"))
 check("the sign-ins are in the sealed vault, and the Apple password is not", secrets == {
-    "apple_id": "me@example.com", "tg_token": "123:ABC", "tg_chat": 4242, "tg_bot": "trip_bot", "gemini_key": "gemini-key", "gh_token": "github_pat_x"})
+    "apple_id": "me@example.com", "tg_token": BOT, "tg_chat": 4242, "tg_bot": "trip_bot", "gemini_key": GEMINI, "gh_token": GH})
+check("a wrong paste at a token prompt is turned away by its shape: nothing of it was sent anywhere or saved",
+      not any(word in sent for sent in seen["sent"] for word in ("apple-pass", "hunter2", "done")) and len(seen["sent"]) > 10)
+check("  one token pasted at another's prompt is turned away the same way: each reached only its own service",
+      GH_STRAY not in "".join(seen["sent"])
+      and all("api.telegram.org" in sent for sent in seen["sent"] if BOT in sent)
+      and all("generativelanguage" in sent for sent in seen["sent"] if GEMINI in sent)
+      and all("api.github.com" in sent for sent in seen["sent"] if "github_pat_" in sent))
+check("a token that can read the job but not start it is not accepted", any(GH_READ in sent and "/enable" in sent for sent in seen["sent"]) and secrets["gh_token"] == GH)
 check("the code typed at the prompt reached the sign-in", asked == ["123456"])
 check("only the chat that sent the pairing number got the bot", secrets["tg_chat"] == 4242)
 unpacked = tmp / "unpacked"
@@ -121,7 +143,7 @@ check("GitHub received the vault key, sealed for it alone", opened == vault.key_
 check("setup did not move on until the token could no longer change the repository's secrets", seen["asked"] == 2 and not typed and not hidden)
 check("then it deployed", seen["ran"] == [["bash", "deploy.sh"]])
 check("and started a first cloud video from the latest footage", seen["dispatch"] == {"ref": "main", "inputs": {"mode": "make", "day": "latest"}})
-check("no secret appears in what was printed about requests", not any("ABC" in url or "pass" in url for _, url in seen["requests"]))
+check("no secret appears in what was printed about requests", not any("AAH" in url or "pass" in url for _, url in seen["requests"]))
 
 seen.update(ran=[], dispatch=None)
 load_setup([]).main()
@@ -137,9 +159,9 @@ check("with no keyboard it opens itself in a Terminal window", opened == 0 and s
       and launcher[3].startswith("/venv/python -u ") and "tools/setup.py apple 2>&1 | tee " in launcher[3] and launcher[3].endswith("setup.log")
       and str(ROOT) not in launcher[3].split("| tee ")[1])
 try:
-    raise ConnectionError("Max retries exceeded with url: /bot123:ABC/getMe (Caused by X)")    # what requests says when the network drops
+    raise ConnectionError(f"Max retries exceeded with url: /bot{BOT}/getMe (Caused by X)")    # what requests says when the network drops
 except ConnectionError as error:
-    check("an error is reported without the token it carried", "ABC" not in vault.clean(error) and setup.where(error).startswith("test_setup.py:"))
+    check("an error is reported without the token it carried", "AAH" not in vault.clean(error) and setup.where(error).startswith("test_setup.py:"))
 
 answers(["me@example.com", "654321", "yes"], ["apple-pass"])
 load_setup(["apple"]).main()
@@ -161,6 +183,21 @@ try:
 except SystemExit:
     stopped = True
 check("a sign-in that does not finish leaves no session behind, sealed or not", stopped and not vault.SESSION.exists() and not vault.SESSION_FILE.exists())
+
+def window_closed(apple_id, password, session, get_code, say=print):
+    session.mkdir(parents=True, exist_ok=True)
+    (session / "cookies").write_text("a sign-in past the password")
+    os.kill(os.getpid(), signal.SIGHUP)         # what closing the Terminal window sends
+    raise AssertionError("setup carried on after its window was closed")
+icloud.sign_in = window_closed
+answers(["me@example.com"], ["apple-pass"])
+try:
+    load_setup(["apple"]).main()
+    stopped = False
+except SystemExit:
+    stopped = True
+signal.signal(signal.SIGHUP, signal.SIG_DFL), signal.signal(signal.SIGTERM, signal.SIG_DFL)
+check("closing the window in the middle of a sign-in still removes it from disk", stopped and not vault.SESSION.exists() and not vault.SESSION_FILE.exists())
 icloud.sign_in = fake_sign_in
 
 # What deploy.sh runs: the worker's secrets go in through wrangler's standard input, the sealed session goes up as it is.
@@ -172,6 +209,11 @@ real_store_put = vault.store_put
 worker_secrets.subprocess = types.SimpleNamespace(run=lambda args, **kw: (pushed.update(args=args, given=json.loads(kw["input"])), types.SimpleNamespace(returncode=0))[1])
 worker_secrets.requests = types.SimpleNamespace(post=fake_request("POST"))
 vault.store_put = lambda name, data, sealed=True: stored.__setitem__(name, (data, sealed))
+worker_secrets.WAIT, looks = 0, []      # each look connect() takes at whether the worker knows its keys yet
+def knows_after(refusals):
+    looks.clear()
+    return lambda method, name, **kw: (looks.append(method), types.SimpleNamespace(status_code=403 if len(looks) <= refusals else 404))[1]
+vault._store = knows_after(0)
 worker_secrets.push()
 check("the worker's secrets reach wrangler by standard input, never as an argument",
       pushed["given"].keys() == {"STORE_KEY", "TG_SECRET", "WEB_KEY", "TG_TOKEN", "TG_CHAT", "GH_TOKEN"} and pushed["given"]["STORE_KEY"] == vault.derived("store")
@@ -180,6 +222,24 @@ sealed_session = vault.SESSION_FILE.read_bytes()
 worker_secrets.connect()
 check("the sealed session goes to the store as it is, and the Mac's copy is removed", stored["session"] == (sealed_session, False) and not vault.SESSION_FILE.exists() and not vault.SESSION.exists())
 check("the vault goes up for the store to seal, without the Apple password", stored["vault"][1] is True and "apple_password" not in json.loads(stored["vault"][0]))
+stored.clear()
+vault._store = knows_after(2)
+worker_secrets.connect()
+check("a worker that has not learnt new keys yet is waited for before the sealed sign-ins are sent", looks == ["GET"] * 3 and "vault" in stored)
+vault._store = knows_after(0)
+
+# A run that was cut off dead (power, a killed process) can leave the sign-in folder readable. It is never sent, only removed.
+stored.clear()
+vault.SESSION.mkdir(parents=True)
+(vault.SESSION / "cookies").write_text("left behind, maybe half done")
+worker_secrets.connect()
+check("a sign-in folder left behind is removed by the next deploy, and not sent in place of the good one", not vault.SESSION.exists() and "session" not in stored and "vault" in stored)
+vault.SESSION.mkdir(parents=True)
+(vault.SESSION / "cookies").write_text("left behind again")
+seen.update(ran=[], dispatch=None)
+load_setup([]).main()
+check("  and by the next setup run, before it does anything else", not vault.SESSION.exists() and seen["ran"] == [])
+signal.signal(signal.SIGHUP, signal.SIG_DFL), signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 # What is sealed is tied to its place: the store cannot be made to hand the job one blob in another's stead.
 from cryptography.exceptions import InvalidTag  # noqa: E402
@@ -195,7 +255,7 @@ def shelf_store(method, name, **kw):
     if method == "PUT":
         shelf[name] = kw["data"]
     return types.SimpleNamespace(status_code=200 if method == "PUT" or name in shelf else 404, content=shelf.get(name, b""), raise_for_status=lambda: None)
-vault._store, vault.store_put = shelf_store, real_store_put
+vault._store, vault.store_put, vault.store_get = shelf_store, real_store_put, real_store_get
 vault.store_put("state", b'{"days": {}}')
 vault.store_put("vault", vault.pack({"apple_id": "me@example.com"}))
 shelf["session"] = sealed_session
@@ -209,14 +269,68 @@ with_password = vault.pack({"apple_id": "me@example.com", "tg_token": "1" * 46, 
 without = vault.pack({"apple_id": "me@example.com", "tg_token": "1" * 46, "gh_token": "g" * 93, "gemini_key": "k" * 39, "tg_chat": 4242})
 check("the sealed bundle is the same size with a password kept or not, and reads back the same", len(with_password) == len(without) and "apple_password" in json.loads(with_password) and json.loads(without)["tg_chat"] == 4242)
 
+# Going live is believed only when the worker gives the sealed sign-ins back.
+gh_token = lambda: json.loads(vault.unseal(vault.VAULT_FILE.read_bytes(), "vault"))["gh_token"]      # noqa: E731
+shelf.pop("vault")
+seen.update(ran=[], dispatch=None)
+try:
+    load_setup(["live"]).main()
+    stopped = False
+except SystemExit:
+    stopped = True
+check("setup does not call it live, or start a video, while the worker cannot give the sealed sign-ins back", stopped and seen["ran"] == [["bash", "deploy.sh"]] and seen["dispatch"] is None)
+vault.store_put("vault", vault.pack({"apple_id": "me@example.com"}))
+
+# The second look at the GitHub token: what is pasted there takes the working token's place only once it has passed.
 seen.update(secret=None, asked=0)
-answers([], ["github_pat_y", "github_pat_actions_only"])
+answers([], [GH_NEW, GH_READ, "not-a-token", GH_ACTIONS])
 load_setup(["github"]).main()
-check("a second token with Actions only is taken in place of the first", json.loads(vault.unseal(vault.VAULT_FILE.read_bytes(), "vault"))["gh_token"] == "github_pat_actions_only" and not hidden)
+check("a second token that cannot start the job, and a word that is no token, leave the first in use; one with Actions only then takes its place",
+      gh_token() == GH_ACTIONS and not hidden and not any("not-a-token" in sent for sent in seen["sent"]))
+seen.update(secret=None, asked=0)
+answers([], [GH_NEW, "skip"])
+load_setup(["github"]).main()
+check("'skip' keeps the first token as it is, after checking that it still starts the job", gh_token() == GH_NEW and not hidden and seen["sent"][-2].count("/enable") == 1)
+# A second token made with the Secrets permission still on: it works, so it is the one in use, and Enter checks it, not the first.
+seen.update(secret=None, asked=-9)      # GitHub goes on saying this one may change secrets, however often it is asked
+answers([], [GH, GH_NEW, "", "skip"])
+load_setup(["github"]).main()
+enabled = [sent for sent in seen["sent"] if "/enable" in sent]
+check("a second token that can do too much is still the one in use from then on, and the one checked again",
+      gh_token() == GH_NEW and not hidden and all(GH_NEW in sent and GH + '"' not in sent for sent in enabled[-3:]))
+signal.signal(signal.SIGHUP, signal.SIG_DFL), signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+# The store itself: Cloudflare takes one write a second for a name, and anything can blink.
+vault._store, vault.STORE_PAUSE = real_store, 0
+def store_answers(*codes):
+    left = list(codes)
+    def request(method, url, **kw):
+        step = left.pop(0)
+        if step is None:
+            raise vault.requests.ConnectionError("no answer")
+        if step == "a minute passes":
+            raise vault.requests.ReadTimeout("no answer in a minute")
+        return types.SimpleNamespace(status_code=step, content=b"", raise_for_status=lambda: (_ for _ in ()).throw(RuntimeError(step)) if step >= 400 else None)
+    return left, request
+real_request = vault.requests.request
+def put_with(*codes):
+    left, vault.requests.request = store_answers(*codes)
+    try:
+        vault.store_put("state", b"x")
+        return "ok", len(left)
+    except (RuntimeError, vault.requests.ConnectionError, vault.requests.Timeout) as error:
+        return type(error).__name__, len(left)
+    finally:
+        vault.requests.request = real_request
+check("a store that says 'too soon' or blinks is asked again, and the write goes through", put_with(429, 200) == ("ok", 0) and put_with(503, None, 200) == ("ok", 0))
+check("  three times at most: after that the failure counts", put_with(500, 500, 500, 200) == ("RuntimeError", 1) and put_with(None, None, None, 200) == ("ConnectionError", 1))
+check("  a refusal (wrong key) is not asked again", put_with(403, 200) == ("RuntimeError", 1))
+check("  nor a call that got no answer in a whole minute", put_with("a minute passes", 200) == ("ReadTimeout", 1))
+vault._store = shelf_store
 
 vault.hide("Me@Example.com")
 dirty = ('for me@example.com at https:\\/\\/cvws.icloud-content.com\\/B\\/abc and cvws.icloud-content.com/B/def and http://x.test/y '
-         'token github_pat_actions_only pass "apple-pass"')
+         f'token {GH_ACTIONS} pass "apple-pass"')
 cleaned = vault.clean(dirty)
 check("clean() takes out links in every form, and secrets whatever their capitals",
       not any(word in cleaned for word in ("example.com", "icloud-content", "x.test", "actions_only", "apple-pass", "abc", "def")))

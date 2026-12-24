@@ -7,6 +7,7 @@ import math
 import os
 import re
 import time
+import unicodedata
 
 from . import config, media, reel, vault
 
@@ -129,9 +130,12 @@ WAYS = [
 ]
 
 
-def _ask(client, model: str, video: dict, seconds: float, prompt: str, way: dict) -> dict:
+ASK_FOR = 30 * 60       # seconds for all the asking together: past that the plain edit is made, so a slow service cannot use up the night
+
+
+def _ask(client, model: str, video: dict, seconds: float, prompt: str, way: dict, patience: float = 900) -> dict:
     part = dict(video, processing=_processing(seconds)) if way["processing"] else video
-    request = {"model": model, "input": [part, {"type": "text", "text": prompt}], "timeout": 900}
+    request = {"model": model, "input": [part, {"type": "text", "text": prompt}], "timeout": int(patience)}
     if not way["keep"]:
         request["store"] = False
     if way["schema"]:
@@ -171,14 +175,22 @@ def ask_gemini(key: str, reel_path, seconds: float, prompt: str, say=print, deta
             waited += 4
             uploaded = client.files.get(name=uploaded.name)
         video = {"type": "video", "uri": uploaded.uri, "mime_type": uploaded.mime_type}
+        deadline = time.time() + ASK_FOR
         for model in MODELS:
+            refused = True      # every answer from this model so far was "badly formed request" (400)
             for number, way in enumerate(WAYS, 1):
+                left = deadline - time.time()
+                if left < 60:
+                    return None, "no answer in time"
+                if way["keep"] and not refused:
+                    break       # something else went wrong: that is no reason to stop asking Google not to keep the exchange
                 try:
-                    plan = _ask(client, model, video, seconds, prompt, way)
+                    plan = _ask(client, model, video, seconds, prompt, way, min(900, left))
                     say(f"[director] {model} answered (way {number})")
                     return plan, ""
                 except Exception as error:
                     status = getattr(error, "status_code", None) or getattr(error, "code", None)
+                    refused = refused and status == 400
                     why = f"{model}: {type(error).__name__}" + (f" {status}" if isinstance(status, int) else "")
                     say(f"[director] {why}, way {number}")
                     detail(f"{model} way {number}: {type(error).__name__}: {vault.clean(error)[:1500]}")
@@ -237,12 +249,17 @@ def plain_plan(rows, day) -> dict:
 
 def _plain(value, limit: int) -> str:
     """Words from the AI, made fit to pass on. It has just watched footage that anyone could have put in front of
-    the camera, so its words are kept to one line and a set length, and nothing in them is left for Telegram
-    to turn into something to tap: no link, no bare web address, no @name, no /command."""
-    text = " ".join(str(value or "").split())
+    the camera, so its words are kept to one line and a set length, and nothing in them is left for a chat app
+    to turn into something to tap: no link, no bare web address or number address, no @name, no /command, no #tag,
+    no phone or card number, and no character that cannot be seen (some of those turn a line around)."""
+    text = str(value or "")[:4000]      # far more than is ever kept; an endless run of letters would only slow the patterns below
+    text = "".join(ch if unicodedata.category(ch)[0] != "C" else " " for ch in text)
+    text = " ".join(text.split())
     text = re.sub(r"\S*://\S*|\bwww\.\S*", "", text, flags=re.I)
     text = re.sub(r"(?<=\w)\.(?=[^\W\d_]{2})", ". ", text)
-    text = re.sub(r"@+(?=\w)|(?<!\S)/+(?=\w)", "", text)
+    text = re.sub(r"\d{1,3}(?:\.\d{1,3}){3}", " ", text)                    # 10.0.0.1: an address made of numbers opens too
+    text = re.sub(r"\+?\d(?:[\s().-]*\d){6,}", " ", text)                   # seven digits or more, however they are spaced
+    text = re.sub(r"@+(?=\w)|(?<!\w)[/#]+(?=\w)|\$+(?=[^\W\d_])|\+(?=\d)", "", text)
     return " ".join(text.split())[:limit].strip()
 
 

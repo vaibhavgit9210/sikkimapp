@@ -14,21 +14,27 @@ Run it again any time: finished steps are skipped. To redo one, name it:
     .venv/bin/python tools/setup.py apple        (or telegram, gemini, github)
 
 When the four are in, it puts everything live and starts a first video in the cloud.
-Once that video has arrived this Mac no longer needs its copy:
+The cloud then has its own copy of everything, and this Mac's can be removed:
 
     .venv/bin/python tools/setup.py forget       removes the key and the sealed sign-ins from this Mac
+
+After that, setup starts from nothing the next time (all four steps, and days already made are made again).
 """
 import base64
 import datetime as dt
 import getpass
+import logging
 import pathlib
+import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
+import warnings
 from secrets import randbelow
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
@@ -46,17 +52,40 @@ def heading(text: str) -> None:
     print(f"\n\033[1m{text}\033[0m")
 
 
+# What each pasted secret looks like. A wrong paste (the Apple password into a token prompt, one token into
+# another's prompt) is turned away by its shape, before it is sent anywhere or saved.
+SHAPES = {
+    "Bot token": (re.compile(r"\d{5,15}:[A-Za-z0-9_-]{30,60}"), "a bot token (digits, a colon, then a long run of letters)"),
+    "Gemini API key": (re.compile(r"[!-~]{20,300}"), "a Gemini key (one long run of letters and digits, no spaces)"),
+    "GitHub token": (re.compile(r"github_pat_[A-Za-z0-9_]{20,250}"), "a GitHub token (it starts with github_pat_)"),
+}
+apple_typed = []        # what was typed at the Apple prompt in this run, in memory only, so that no other prompt will take it
+
+
+def fits(label: str, value: str) -> bool:
+    """The shape asked for, and not the Apple password of this run. The Gemini shape has to be loose,
+    so at that prompt a value in the shape of one of the other two is turned away as well."""
+    if not SHAPES[label][0].fullmatch(value) or value in apple_typed:
+        return False
+    return label != "Gemini API key" or not any(SHAPES[other][0].fullmatch(value) for other in ("Bot token", "GitHub token"))
+
+
 def ask_secret(label: str) -> str:
     while True:
         value = getpass.getpass(f"{label} (hidden as you paste, then Enter): ").strip()
-        if value:
-            vault.hide(value)           # from here on no error message can show it
-            return value
+        if not value:
+            continue
+        vault.hide(value)               # from here on no error message can show it
+        if label in SHAPES and not fits(label, value):
+            print(f"That does not look like {SHAPES[label][1]}, so it was not sent anywhere. Copy it again.")
+            continue
+        return value
 
 
 def sign_in_apple(apple_id: str):
     for _ in range(3):
         password = ask_secret("Apple ID password")
+        apple_typed.append(password)
         try:
             return password, icloud.sign_in(apple_id, password, SESSION,
                                             get_code=lambda attempt: input("6-digit code from your iPhone: "))
@@ -163,16 +192,25 @@ def step_github(secrets: dict) -> None:
     print("  Permissions > Repository: Actions = Read and write, Secrets = Read and write")
     print("  Generate token, copy it (starts with github_pat_).")
     api = f"https://api.github.com/repos/{config.REPO}"
+
+    def tried(token: str) -> dict:
+        """What this token can do. Whether it can start the job is tried with a harmless write: switching on the
+        workflow that is on already. (Reading the list of runs proves nothing: on a public repository any token can.)"""
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+        return {"headers": headers,
+                "repo": requests.get(api, headers=headers, timeout=30),
+                "secrets": requests.get(f"{api}/actions/secrets/public-key", headers=headers, timeout=30),
+                "start": requests.put(f"{api}/actions/workflows/{config.WORKFLOW}/enable", headers=headers, timeout=30).status_code == 204}
+
     while True:
         token = ask_secret("GitHub token")
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
-        repo = requests.get(api, headers=headers, timeout=30)
-        pub = requests.get(f"{api}/actions/secrets/public-key", headers=headers, timeout=30)
-        runs = requests.get(f"{api}/actions/runs", headers=headers, params={"per_page": 1}, timeout=30)
-        if repo.ok and pub.ok and runs.ok:
+        found = tried(token)
+        if found["repo"].ok and found["secrets"].ok and found["start"]:
             break
-        missing = [name for name, r in (("the sikkimapp repository", repo), ("Secrets", pub), ("Actions", runs)) if not r.ok]
+        missing = [name for name, ok in (("the sikkimapp repository", found["repo"].ok), ("Secrets", found["secrets"].ok),
+                                         ("Actions with Read and write", found["start"])) if not ok]
         print(f"That token cannot reach: {', '.join(missing)}. Fix its permissions (or make a new one) and paste again.")
+    headers, repo, pub = found["headers"], found["repo"], found["secrets"]
     from nacl import encoding, public
     box = public.SealedBox(public.PublicKey(pub.json()["key"].encode(), encoding.Base64Encoder()))
     sealed = base64.b64encode(box.encrypt(vault.key_text().encode())).decode()
@@ -181,8 +219,8 @@ def step_github(secrets: dict) -> None:
     put.raise_for_status()
     print("Token works. The repository's cloud jobs can now open the sealed secrets.")
     if not repo.json().get("private"):
-        print("Note: the repository is public. Nothing personal is in it, but making it private is safer:")
-        print(f"  https://github.com/{config.REPO}/settings > Danger Zone > Change visibility")
+        print("Note: the repository is public, so its code and job logs can be read by anyone. The logs carry")
+        print("no names, links or wording of errors. Private hides them, on a smaller machine: see the README.")
     # The token stays with the worker to start the nightly job. Left as it is, whoever stole it there could
     # also overwrite the key above and stop the videos, so the one permission that was only for now comes off.
     print("\nThat was the only use of the Secrets permission, so take it away again now:")
@@ -190,19 +228,28 @@ def step_github(secrets: dict) -> None:
     print("  (Or make a second token with only Actions = Read and write and paste that one. Or type skip.)")
     while True:
         answer = getpass.getpass("Press Enter when done (what you type or paste here is not shown): ").strip()
-        if answer.lower() == "skip":
+        skip = answer.lower() == "skip"
+        second = bool(answer) and not skip
+        if second:
+            vault.hide(answer)
+            if not fits("GitHub token", answer):        # a word, or a wrong paste: nothing is done with it, the working token stays
+                print("That is not a GitHub token (they start with github_pat_), so nothing was done with it.\n"
+                      "Press Enter when the first token is edited, or paste a second token, or type skip.")
+                continue
+        found = tried(answer if second else token)
+        if not found["start"]:
+            print("That token cannot start the job: it needs Actions = Read and write on the sikkimapp repository."
+                  + (" The token from before is still the one in use." if second else ""))
+            continue
+        if second:
+            token = answer          # it can start the job, so from here on it is the one in use (and the one Enter checks again)
+        if skip:
             print("Left as it is. You can still do it later; nothing else depends on it.")
             break
-        if answer:
-            vault.hide(answer)
-            token, headers = answer, {"Authorization": f"Bearer {answer}", "Accept": "application/vnd.github+json"}
-        can_start = requests.get(f"{api}/actions/runs", headers=headers, params={"per_page": 1}, timeout=30).ok
-        can_change_key = requests.get(f"{api}/actions/secrets/public-key", headers=headers, timeout=30).ok
-        if can_start and not can_change_key:
+        if not found["secrets"].ok:
             print("Good: this token can start and stop the job, and nothing more.")
             break
-        print("That token cannot reach Actions on the sikkimapp repository." if not can_start else
-              "This token can still change the repository's secrets (GitHub can take a few seconds to apply an edit).")
+        print("This token can still change the repository's secrets (GitHub can take a few seconds to apply an edit). Press Enter to check again.")
     secrets["gh_token"] = token
 
 
@@ -215,6 +262,13 @@ def go_live(secrets: dict) -> None:
     heading("Going live")
     if subprocess.run(["bash", str(config.ROOT / "tools" / "deploy.sh")]).returncode:
         raise SystemExit("\nThat step failed (see above). When it is fixed, run:  .venv/bin/python tools/setup.py live")
+    try:            # the proof that the worker has its keys and holds what was sent: it gives the sealed sign-ins back, and they open
+        held = vault.store_get("vault") is not None
+    except Exception:
+        held = False
+    if not held:
+        raise SystemExit("\nThe worker did not give the sealed sign-ins back, so it is not live yet.\n"
+                         "Wait a minute, then run:  .venv/bin/python tools/setup.py live")
     started = requests.post(
         f"https://api.github.com/repos/{config.REPO}/actions/workflows/{config.WORKFLOW}/dispatches", timeout=30,
         headers={"Authorization": f"Bearer {secrets['gh_token']}", "Accept": "application/vnd.github+json"},
@@ -230,11 +284,17 @@ def go_live(secrets: dict) -> None:
         print("  The first cloud run did not start. In Telegram send the bot:  /make latest")
     print(f"  From {config.TRIP_START + dt.timedelta(days=1):%-d %b}, each night at 12 the day's video is made on its own.")
     print("\n  This Mac still holds the key (in your Keychain) and a sealed copy of the sign-ins.")
-    print("  The cloud has its own, so once the first video has arrived you can remove them here:")
+    print("  Kept, a sign-in that ends during the trip is mended with one step (tools/setup.py apple).")
+    print("  The cloud has its own copy, so you can also remove this Mac's:")
     print("    .venv/bin/python tools/setup.py forget")
+    print("  After that, setup starts from nothing the next time, and days already made are made again.")
 
 
 def main() -> None:
+    logging.disable(logging.CRITICAL)           # no library adds a line of its own to what this window shows and setup.log keeps
+    warnings.simplefilter("ignore")
+    for hangup in (signal.SIGHUP, signal.SIGTERM):          # a closed window ends setup the way Ctrl-C does: the clean-up still runs,
+        signal.signal(hangup, lambda *_: sys.exit(1))       # so a sign-in half done is never left readable on disk
     unknown = redo - set(STEPS) - {"live", "forget"}
     if unknown:
         raise SystemExit(f"Unknown step: {', '.join(unknown)}. Steps are: {', '.join(STEPS)}, live, forget")
@@ -248,6 +308,7 @@ def main() -> None:
         print("The cloud keeps its own sealed copy, so the nightly videos carry on.")
         print("To change a sign-in later, run setup again from the start.")
         return
+    shutil.rmtree(SESSION, ignore_errors=True)      # a readable sign-in folder found now was left by a run that was cut off dead
     vault.ensure_key()
     secrets = vault.load() if vault.VAULT_FILE.exists() else {}
     changed = False

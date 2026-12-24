@@ -75,7 +75,7 @@ def today_here() -> dt.date:
 DAY_WORD = re.compile(r"today|yesterday|\d{1,2}|\d{4}-\d{2}-\d{2}", re.ASCII)
 BAD_DAY = ("I can make a day of the trip so far: /make today, /make yesterday, /make 3 (trip day 3) or /make 2026-12-27. "
            "For the newest footage of all, whatever its day, send /make latest.")
-TOO_MANY = (f"That is {config.MAKES_A_DAY} videos asked for today, which is the limit for one day. "
+TOO_MANY = (f"That is {config.MAKES_A_DAY} requests today, which is the limit for one day. "
             "The nightly video is not affected, and you can ask again after midnight.")
 
 
@@ -151,7 +151,9 @@ def days_to_make(shots: list, state: dict, today: dt.date) -> list[dt.date]:
             out.append(day)
         elif mine:
             late = [s for s in mine if s.id not in made["ids"]]
-            if sum(s.kind == "video" for s in late) >= 3 or len(late) >= max(5, len(made["ids"]) // 4):
+            # A video made while the day was still going (on request, or setup's first one) is not the night's video:
+            # anything shot after it brings the day back. Otherwise only a real batch of late arrivals does.
+            if (late and made.get("early")) or sum(s.kind == "video" for s in late) >= 3 or len(late) >= max(5, len(made["ids"]) // 4):
                 out.append(day)
         day += dt.timedelta(days=1)
     return out
@@ -169,9 +171,10 @@ def thin_photos(photos: list, keep: int = 40) -> list:
 class Day:
     """Everything for one day's videos."""
 
-    def __init__(self, day, shots, api, secrets, bot, state, work, since, dry=False):
+    def __init__(self, day, shots, api, secrets, bot, state, work, since, dry=False, asked=False):
         self.day, self.shots, self.api, self.secrets, self.bot = day, shots, api, secrets, bot
-        self.state, self.work, self.since, self.dry = state, work, since, dry
+        self.state, self.work, self.since, self.dry, self.asked = state, work, since, dry, asked
+        self.early = today_here() <= day        # the list of this day's items was read before the day was over
         self.label = f"{config.day_label(day)} ({day:%a %-d %b})" if config.on_trip(day) else f"{day:%a %-d %b}"
 
     def fetch(self, shot, versions: tuple[str, ...], dest: pathlib.Path) -> pathlib.Path | None:
@@ -292,7 +295,10 @@ class Day:
         bot, n_clips = self.bot, sum(s.kind == "video" for s in self.shots)
         n_photos = len(self.shots) - n_clips
         if n_clips == 0 and n_photos < 4:
-            bot.say(f"{self.label}: only {n_clips} clips and {n_photos} photos have reached iCloud, not enough for a video yet.")
+            told = self.state.setdefault("thin", {})
+            if self.asked or told.get(self.day.isoformat()) != n_photos:    # the nightly runs say it once, not three times every night
+                bot.say(f"{self.label}: only {n_clips} clips and {n_photos} photos have reached iCloud, not enough for a video yet.")
+                told[self.day.isoformat()] = n_photos
             return False
         bot.say(f"{self.label}: {n_clips} clips and {n_photos} photos in iCloud. Watching them now.")
         note(f"{self.label}: fetching small copies")
@@ -377,7 +383,7 @@ class Day:
                      "your Photos library and iCloud Drive")
             bot.say(f"{self.label} is done. Full-quality copies are in {where}; the ones above are small copies for quick viewing.")
         self.state["days"][self.day.isoformat()] = {
-            "ids": sorted(s.id for s in self.shots), "made": version, "title": resolved["title"]}
+            "ids": sorted(s.id for s in self.shots), "made": version, "title": resolved["title"], "early": self.early}
         return True
 
 
@@ -446,23 +452,26 @@ def main() -> int:
     session_dir = work / "session"
     failed, api = False, None
     try:
-        try:
-            api = open_icloud(secrets, bot, session_dir)
-        except icloud.NeedsCode:
-            bot.say("I could not sign in to iCloud without a code, so nothing was made this time. Send /make when you can also send the code.")
-            return 1
-        except icloud.NeedsPassword:
-            once_a_day(bot, "told-signin", "Apple has ended the saved iCloud sign-in. Your password is not kept in the cloud, so I cannot "
-                       "sign in again by myself. Nothing is lost: when you are back at the Mac, run setup again and the missed days are made.")
-            return 1
         state = json.loads(vault.store_get("state") or b'{"days": {}, "music": []}')
-        if args.mode == "make" and not args.dry:       # a stolen button must not be able to fill the library and the chat
+        # A stolen button must not be able to fill the library and the chat, nor keep signing in to iCloud:
+        # the count is settled first, and a request over it touches nothing.
+        if args.mode == "make" and not args.dry:
             asked = state.get("asked", {}).get(today.isoformat(), 0)
             if asked >= config.MAKES_A_DAY:
                 bot.say(TOO_MANY)
                 return 0
             state["asked"] = {today.isoformat(): asked + 1}
             vault.store_put("state", json.dumps(state).encode())
+        try:
+            api = open_icloud(secrets, bot, session_dir)
+        except icloud.NeedsCode:
+            bot.say("I could not sign in to iCloud without a code, so nothing was made this time. Send /make when you can also send the code.")
+            return 1
+        except icloud.NeedsPassword:
+            once_a_day(bot, "told-signin", "Apple did not accept the saved iCloud sign-in, and your password is not kept in the cloud, so I "
+                       "cannot sign in again by myself. I try again on every run. If this message keeps coming, the sign-in has ended: "
+                       "run setup again when you are back at the Mac, and the missed days are made then. Nothing is lost.")
+            return 1
         since = day_start(target or (today - dt.timedelta(days=30) if latest else config.TRIP_START))
         shots = icloud.shots_since(api, since.astimezone(dt.timezone.utc))
         if latest:                              # the most recent day that has any footage
@@ -471,18 +480,19 @@ def main() -> int:
                 bot.say("No camera photos or videos have reached iCloud in the last 30 days.")
         else:
             days = [target] if target else days_to_make(shots, state, today)
-        print(f"{len(days)} day(s) to make")       # how much was shot is nobody else's business: the count stays out of the log
+        print(f"{len(days)} day(s) to make")       # how much was shot is nobody else's business: only the number of days is logged
         for day in days:
+            before = json.dumps(state, sort_keys=True)
             try:
                 Day(day, [s for s in shots if s.day == day], api, secrets, bot, state,
-                    work / day.isoformat(), since.astimezone(dt.timezone.utc), args.dry).run()
+                    work / day.isoformat(), since.astimezone(dt.timezone.utc), args.dry, args.mode == "make").run()
             except Exception as error:
                 failed = True
                 log_error(error, "a day's video was not made")
                 bot.say(f"Something went wrong making {day:%a %-d %b} ({type(error).__name__}). I will try again on the next run.")
             finally:
                 shutil.rmtree(work / day.isoformat(), ignore_errors=True)
-                if not args.dry:
+                if not args.dry and json.dumps(state, sort_keys=True) != before:    # only when there is something new to keep
                     vault.store_put("state", json.dumps(state).encode())
         note("idle")
     except Exception as error:
