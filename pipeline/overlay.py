@@ -135,7 +135,7 @@ def still(photo, path, size: tuple[int, int], room: float = 2.0) -> pathlib.Path
     blurred surround if it is the other way up). Twice the frame's size, so the slow zoom
     laid over it moves in half-pixel steps and does not shake."""
     target = (int(size[0] * room) // 2 * 2, int(size[1] * room) // 2 * 2)
-    img = ImageOps.exif_transpose(Image.open(photo)).convert("RGB")
+    img = ImageOps.exif_transpose(Image.open(photo, formats=["JPEG"])).convert("RGB")
     same_way = (img.width >= img.height) == (target[0] >= target[1])
     if same_way:
         out = ImageOps.fit(img, target, Image.LANCZOS)

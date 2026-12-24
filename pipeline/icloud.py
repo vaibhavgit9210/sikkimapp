@@ -2,29 +2,53 @@
 import base64
 import dataclasses
 import datetime as dt
+import math
 import pathlib
 import plistlib
 import re
 
+import keyring
+from keyring.backends import null as no_keyring
 from pyicloud import PyiCloudService
 from pyicloud import exceptions as ix
 from pyicloud.services.photos.mappers import record_field_value
 
 from . import config
 
+# Given no password, the sign-in library goes looking for one in the system's password store. It may look
+# nowhere: the only password it ever has is one handed to it. (The cloud machine has no such store at all,
+# and the lookup there would end the run with an error.) The app's own key is read from the macOS Keychain
+# by name in vault.py and is not touched by this.
+keyring.set_keyring(no_keyring.Keyring())
+
 # What the iPhone camera names its own files. Screenshots (PNG), screen recordings
 # and media saved from chat apps are named differently and stay out of the videos.
-CAMERA_FILE = re.compile(r"^IMG_E?\d+\.(MOV|MP4|HEIC|JPG|JPEG)$", re.I)
+CAMERA_FILE = re.compile(r"IMG_E?\d+\.(MOV|MP4|HEIC|JPG|JPEG)", re.I | re.ASCII)
 
 
 class NeedsCode(Exception):
     """Apple wants a fresh 6-digit code and nobody supplied one."""
 
 
-def sign_in(apple_id: str, password: str, session_dir: pathlib.Path, get_code, say=print):
-    """Sign in, reusing the saved session. `get_code(attempt)` is only called if Apple asks."""
-    api = PyiCloudService(apple_id, password, cookie_directory=str(session_dir),
-                          with_family=False, refresh_interval=None)
+class NeedsPassword(Exception):
+    """Apple has ended the saved sign-in, and the password that could start a new one is not kept."""
+
+
+def sign_in(apple_id: str, password: str | None, session_dir: pathlib.Path, get_code, say=print):
+    """Sign in, reusing the saved session. `get_code(attempt)` is only called if Apple asks.
+    With no password only the saved session is used: the library then refuses to try a password
+    sign-in before anything is sent to Apple, so nothing can count as a failed attempt."""
+    session_dir.mkdir(parents=True, exist_ok=True)
+    session_dir.chmod(0o700)            # what lands in here opens the account: this user only
+    try:
+        api = PyiCloudService(apple_id, password or None, cookie_directory=str(session_dir),
+                              with_family=False, refresh_interval=None)
+    except ix.PyiCloudFailedLoginException:
+        if password:
+            raise
+        raise NeedsPassword() from None
+    if api.requires_2fa and not password:
+        raise NeedsPassword()
     if api.requires_2fa:
         if api.security_key_names:
             raise SystemExit("This Apple ID signs in with a hardware security key, which this app cannot use.")
@@ -80,7 +104,11 @@ def _location(asset):
         if isinstance(raw, str):
             raw = base64.b64decode(raw)
         place = plistlib.loads(bytes(raw))
-        return place.get("lat"), place.get("lon"), place.get("alt")
+        lat, lon = float(place["lat"]), float(place["lon"])
+        alt = float(place["alt"]) if place.get("alt") is not None else None
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (alt is not None and not math.isfinite(alt)):
+            return None, None, None             # also turns away "not a number"
+        return lat, lon, alt
     except Exception:
         return None, None, None
 
@@ -100,7 +128,7 @@ def shots_since(api, since: dt.datetime, camera_only: bool = True) -> list[Shot]
             continue
         if record_field_value(asset.asset_record, "isHidden") or record_field_value(asset.asset_record, "isDeleted"):
             continue
-        if camera_only and not CAMERA_FILE.match(asset.filename):
+        if camera_only and not CAMERA_FILE.fullmatch(asset.filename or ""):
             continue
         lat, lon, alt = _location(asset)
         shots.append(Shot(

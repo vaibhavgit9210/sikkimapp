@@ -1,18 +1,18 @@
 """Hand the worker its secrets, and point Telegram at it. Used by tools/deploy.sh.
+Nothing here prints a secret, whatever it is run with.
 
-    python -m tools.worker_secrets            prints the secrets as JSON for `wrangler secret bulk`
+    python -m tools.worker_secrets --push     gives the worker its secrets, through wrangler's standard input
     python -m tools.worker_secrets --connect  sets the Telegram webhook and command menu,
                                               uploads the sealed vault and session, sends the web link
+    python -m tools.worker_secrets --have-key says (by exit code) whether this Mac still holds the key
 """
 import json
+import subprocess
 import sys
 
 import requests
 
 from pipeline import config, vault
-
-SESSION = config.ROOT / ".session"
-
 
 def worker_secrets() -> dict:
     out = {"STORE_KEY": vault.derived("store"), "TG_SECRET": vault.derived("tg-webhook"),
@@ -25,11 +25,24 @@ def worker_secrets() -> dict:
     return out
 
 
+def push() -> None:
+    """Straight from memory into wrangler: never an argument, a file, or a line on the screen."""
+    done = subprocess.run(["npx", "--yes", "wrangler@4.156.0", "secret", "bulk"], cwd=config.ROOT / "worker",
+                          input=json.dumps(worker_secrets()).encode())
+    if done.returncode:
+        sys.exit("wrangler could not set the worker's secrets (see above)")
+
+
 def connect() -> None:
+    if not vault.VAULT_FILE.exists():
+        print("No sign-ins on this Mac yet: the worker has its keys, nothing more to connect.")
+        return
     secrets = vault.load()
-    vault.store_put("vault", json.dumps(secrets).encode())
-    if SESSION.exists():
-        vault.store_put("session", vault.pack_dir(SESSION))
+    vault.store_put("vault", vault.pack(secrets))
+    vault.seal_session()            # setup already does this; here for a folder left by an older version
+    if vault.SESSION_FILE.exists():
+        vault.store_put("session", vault.SESSION_FILE.read_bytes(), sealed=False)       # it is sealed already
+        vault.SESSION_FILE.unlink()         # the cloud has it now; this Mac keeps no copy of the sign-in
     if "tg_chat" not in secrets:
         print("vault and session uploaded; Telegram is not set up yet")
         return
@@ -50,7 +63,14 @@ def connect() -> None:
 
 
 if __name__ == "__main__":
-    if "--connect" in sys.argv:
-        connect()
-    else:
-        json.dump(worker_secrets(), sys.stdout)
+    if "--have-key" in sys.argv:
+        sys.exit(0 if vault.have_key() else 1)
+    try:
+        if "--push" in sys.argv:
+            push()
+        elif "--connect" in sys.argv:
+            connect()
+        else:
+            sys.exit(__doc__)
+    except Exception as error:          # never the raw error: a failed request's message holds the token it carried
+        sys.exit(f"Could not finish: {type(error).__name__}: {vault.clean(error)}")

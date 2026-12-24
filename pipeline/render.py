@@ -137,7 +137,7 @@ def _segment(shot: dict, index: int, cut: dict, size, work: pathlib.Path) -> pat
         inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
         graph.append(f"[{len(plates) + 1}:a]anull[aout]")
 
-    media.ffmpeg(*inputs, "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]",
+    media.ffmpeg(*inputs, "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]", "-map_metadata", "-1",
                  "-t", f"{dur:.3f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
                  "-g", str(FPS), "-video_track_timescale", "30000", "-c:a", "pcm_s16le", "-ar", "48000", out)
     return out
@@ -182,10 +182,29 @@ def small_copy(master: pathlib.Path, out: pathlib.Path, total: float, vertical: 
 
 
 def render(cut: dict, size: tuple[int, int], work: pathlib.Path, name: str) -> dict:
-    """Make the full-quality video and the small copy. Returns their paths and length."""
+    """Make the full-quality video and the small copy. Returns their paths and length, and under "skipped"
+    the error for each shot whose file the video tool could not read: those are left out, so that one
+    bad file does not cost the whole video."""
     work.mkdir(parents=True, exist_ok=True)
-    with ThreadPoolExecutor(max_workers=3) as pool:     # much of ffmpeg's filtering runs on one core, so go three abreast
-        pieces = list(pool.map(lambda job: _segment(job[1], job[0], cut, size, work), enumerate(cut["shots"])))
+    skipped = []
+
+    def piece(job):
+        try:
+            return _segment(job[1], job[0], cut, size, work)
+        except media.FFmpegError as error:
+            return error
+
+    while True:
+        with ThreadPoolExecutor(max_workers=3) as pool:     # much of ffmpeg's filtering runs on one core, so go three abreast
+            pieces = list(pool.map(piece, enumerate(cut["shots"])))
+        bad = [p for p in pieces if isinstance(p, Exception)]
+        if not bad:
+            break
+        # The title sits on the first shot and the music credit on the last, so the pieces are made afresh without the bad ones.
+        skipped += bad
+        cut = dict(cut, shots=[shot for shot, p in zip(cut["shots"], pieces) if not isinstance(p, Exception)])
+        if len(cut["shots"]) < 2:
+            raise bad[0]
     listing = work / "pieces.txt"
     listing.write_text("".join(f"file '{p.name}'\n" for p in pieces))
     body = work / "body.mov"
@@ -200,6 +219,6 @@ def render(cut: dict, size: tuple[int, int], work: pathlib.Path, name: str) -> d
         stamped.replace(master)
         os.utime(master, (cut["when"].timestamp(),) * 2)
     small = small_copy(master, work / f"{name}-small.mp4", total, size[1] > size[0])
-    for piece in pieces + [body]:
-        piece.unlink()
-    return {"master": master, "small": small, "seconds": total}
+    for made in pieces + [body]:
+        made.unlink()
+    return {"master": master, "small": small, "seconds": total, "skipped": skipped}

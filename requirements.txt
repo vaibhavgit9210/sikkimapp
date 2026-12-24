@@ -1,3 +1,7 @@
+# What the app asks for by name. What actually gets installed, here and in the cloud, is requirements.lock:
+# every package fixed to exact files by checksum. After changing this file, rebuild the lock:
+#   uv pip compile requirements.txt --generate-hashes --universal --python-version 3.12 --no-header \
+#       --exclude-newer <a week ago> -o requirements.lock      (nothing fresher than a week gets in unseen)
 pyicloud==2026.12.4
 google-genai==3.12.0
 pillow==13.0.0

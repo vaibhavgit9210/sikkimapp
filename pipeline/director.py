@@ -3,6 +3,9 @@ cinematic cut. If it cannot (no key, limits, an outage), a plain rule-based edit
 so a video is always made. Either way the plan is then checked and tidied by `resolve`.
 """
 import json
+import math
+import os
+import re
 import time
 
 from . import config, media, reel, vault
@@ -114,17 +117,23 @@ def _reply_text(reply) -> str:
 
 # The same question asked in plainer and plainer ways. A request the service turns down as
 # badly formed is retried the next way down, so one unsupported option cannot cost the AI edit.
+# "keep" is whether Google may keep the request and answer for later retrieval (its default, for a day on the
+# free tier). We ask it not to, and give that up last of all, only if asking is what gets the request refused.
 WAYS = [
-    {"stream": True, "processing": True, "schema": True},
-    {"stream": False, "processing": True, "schema": True},
-    {"stream": False, "processing": False, "schema": True},
-    {"stream": False, "processing": False, "schema": False},
+    {"stream": True, "processing": True, "schema": True, "keep": False},
+    {"stream": False, "processing": True, "schema": True, "keep": False},
+    {"stream": False, "processing": False, "schema": True, "keep": False},
+    {"stream": False, "processing": False, "schema": False, "keep": False},
+    {"stream": False, "processing": False, "schema": True, "keep": True},
+    {"stream": False, "processing": False, "schema": False, "keep": True},
 ]
 
 
 def _ask(client, model: str, video: dict, seconds: float, prompt: str, way: dict) -> dict:
     part = dict(video, processing=_processing(seconds)) if way["processing"] else video
     request = {"model": model, "input": [part, {"type": "text", "text": prompt}], "timeout": 900}
+    if not way["keep"]:
+        request["store"] = False
     if way["schema"]:
         request["response_format"] = {"type": "text", "mime_type": "application/json", "schema": PLAN}
     else:
@@ -138,13 +147,22 @@ def _ask(client, model: str, video: dict, seconds: float, prompt: str, way: dict
     return plan
 
 
-def ask_gemini(key: str, reel_path, seconds: float, prompt: str, say=print) -> tuple[dict | None, str]:
-    """Upload the reel and ask each model in turn. Returns the plan, or None and a few words on why not."""
+def ask_gemini(key: str, reel_path, seconds: float, prompt: str, say=print, detail=None) -> tuple[dict | None, str]:
+    """Upload the reel and ask each model in turn. Returns the plan, or None and a few words on why not.
+    `say` gets one-line progress fit for a public log; `detail` gets an error's own words, which can quote the answer."""
+    detail = detail or (lambda text: None)
     from google import genai
     client = genai.Client(api_key=key)
     uploaded, why = None, "no answer"
+    ours = "files/reel-" + os.urandom(8).hex()      # a name of our own, so the reel can be removed even if the upload call ends badly
     try:
-        uploaded = client.files.upload(file=str(reel_path))
+        try:
+            uploaded = client.files.upload(file=str(reel_path), config={"name": ours})
+        except Exception as error:
+            if getattr(error, "code", None) != 400:
+                raise
+            detail(f"an upload under our own name was refused: {type(error).__name__}: {vault.clean(error)[:300]}")
+            uploaded = client.files.upload(file=str(reel_path))
         waited = 0
         while not uploaded.state or uploaded.state.name != "ACTIVE":
             if uploaded.state and uploaded.state.name == "FAILED" or waited > 600:
@@ -162,7 +180,8 @@ def ask_gemini(key: str, reel_path, seconds: float, prompt: str, say=print) -> t
                 except Exception as error:
                     status = getattr(error, "status_code", None) or getattr(error, "code", None)
                     why = f"{model}: {type(error).__name__}" + (f" {status}" if isinstance(status, int) else "")
-                    say(f"[director] {model} way {number}: {type(error).__name__}: {vault.clean(error)[:300]}")
+                    say(f"[director] {why}, way {number}")
+                    detail(f"{model} way {number}: {type(error).__name__}: {vault.clean(error)[:1500]}")
                     if status in (401, 403):
                         return None, why            # the key itself is refused: no model will answer
                     if status == 404:
@@ -172,14 +191,16 @@ def ask_gemini(key: str, reel_path, seconds: float, prompt: str, say=print) -> t
                         break
         return None, why
     except Exception as error:
-        say(f"[director] {type(error).__name__}: {vault.clean(error)[:300]}")
+        say(f"[director] {type(error).__name__}")
+        detail(f"upload or setup: {type(error).__name__}: {vault.clean(error)[:1500]}")
         return None, type(error).__name__
     finally:
-        if uploaded is not None:
-            try:
-                client.files.delete(name=uploaded.name)     # do not leave the footage on Google's servers
-            except Exception:
-                pass
+        try:
+            client.files.delete(name=uploaded.name if uploaded is not None else ours)     # do not leave the footage on Google's servers
+        except Exception as error:                          # Google removes uploads by itself after two days
+            status = getattr(error, "code", None)
+            if uploaded is not None or status not in (403, 404):       # (no such file: the upload never arrived)
+                detail(f"the reel could not be deleted from Google right away: {type(error).__name__} {status}")
 
 
 def plain_plan(rows, day) -> dict:
@@ -214,14 +235,27 @@ def plain_plan(rows, day) -> dict:
 
 # ---- turning a plan into something the renderer can trust ----
 
+def _plain(value, limit: int) -> str:
+    """Words from the AI, made fit to pass on. It has just watched footage that anyone could have put in front of
+    the camera, so its words are kept to one line and a set length, and nothing in them is left for Telegram
+    to turn into something to tap: no link, no bare web address, no @name, no /command."""
+    text = " ".join(str(value or "").split())
+    text = re.sub(r"\S*://\S*|\bwww\.\S*", "", text, flags=re.I)
+    text = re.sub(r"(?<=\w)\.(?=[^\W\d_]{2})", ". ", text)
+    text = re.sub(r"@+(?=\w)|(?<!\S)/+(?=\w)", "", text)
+    return " ".join(text.split())[:limit].strip()
+
+
 def _seconds(value) -> float | None:
-    if isinstance(value, (int, float)):
-        return float(value)
+    """A time from the plan as seconds, or None for anything that is not a plain, finite time."""
     try:
-        parts = [float(p) for p in str(value).strip().split(":")]
-    except ValueError:
+        if isinstance(value, bool):
+            return None
+        parts = [float(value)] if isinstance(value, (int, float)) else [float(p) for p in str(value).strip().split(":")]
+        total = sum(n * 60 ** i for i, n in enumerate(reversed(parts)))
+    except (ValueError, OverflowError):
         return None
-    return sum(n * 60 ** i for i, n in enumerate(reversed(parts)))
+    return total if math.isfinite(total) else None
 
 
 def pick_music(wanted: str, use: str, catalog, used: list[str], seconds: float):
@@ -268,12 +302,14 @@ def _on_the_beat(shots: list[dict], beats: list[float]) -> None:
 def resolve(plan: dict, rows: list[dict], catalog: list[dict], used: list[str], day) -> dict:
     """Check every shot against the real footage and return the two edits ready to render."""
     by_id = {r["id"]: r for r in rows}
-    out = {"title": " ".join(str(plan.get("title") or "").split())[:60] or config.day_label(day),
-           "story": str(plan.get("story") or "").strip()}
+    out = {"title": _plain(plan.get("title"), 60) or config.day_label(day), "story": _plain(plan.get("story"), 600)}
     for style, (shortest, longest) in (("vlog", config.VLOG_SECONDS), ("cinematic", config.CINEMATIC_SECONDS)):
-        edit = plan.get(style) or {}
+        edit = plan.get(style) if isinstance(plan.get(style), dict) else {}
+        listed = edit.get("shots") if isinstance(edit.get("shots"), list) else []
         shots, taken = [], []
-        for raw in edit.get("shots") or []:
+        for raw in listed:
+            if not isinstance(raw, dict):       # the plan is written by a model that has just watched footage: trust its shape no further than this
+                continue
             t0, t1 = _seconds(raw.get("start")), _seconds(raw.get("end"))
             row = by_id.get(str(raw.get("id", "")).strip().upper())
             if row is None and t0 is not None:
@@ -283,11 +319,11 @@ def resolve(plan: dict, rows: list[dict], catalog: list[dict], used: list[str], 
             sound = raw.get("sound") if raw.get("sound") in ("voice", "ambient", "music") else "music"
             if style == "cinematic" and sound == "voice":
                 sound = "ambient"
-            text = " ".join(str(raw.get("text") or "").split()) if style == "vlog" else ""
+            text = _plain(raw.get("text"), 80) if style == "vlog" else ""
             if len(text.split()) > 8:
                 text = ""                       # a caption cut off mid-sentence is worse than none
             shot = {"row": row, "kind": row["kind"], "sound": sound, "text": text,
-                    "note": str(raw.get("note") or "").strip(), "room": 1e9}
+                    "note": _plain(raw.get("note"), 120), "room": 1e9}
             if row["kind"] == "photo":
                 if any(prev is row for prev, _, _ in taken):
                     continue
@@ -328,7 +364,7 @@ def resolve(plan: dict, rows: list[dict], catalog: list[dict], used: list[str], 
             shot["dur"] = max(1, round(shot["dur"] * config.FPS)) / config.FPS
         seconds = sum(s["dur"] for s in shots)
         out[style] = {"style": style, "shots": shots, "music": music, "seconds": seconds,
-                      "caption": str(edit.get("caption") or "").strip(), "thin": seconds < shortest}
+                      "caption": _plain(edit.get("caption"), 500), "thin": seconds < shortest}
     return out
 
 

@@ -1,5 +1,6 @@
 """Name where a clip was shot, offline, from a short list of the trip's stops (places.json,
-built once by tools/build_places.py). A clip's location is never sent anywhere."""
+built once by tools/build_places.py). A clip's coordinates never leave the job. The place's name
+and the height are what the AI editor is told, and what goes on screen."""
 import json
 import math
 import pathlib

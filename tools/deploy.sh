@@ -4,5 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 (cd worker && npx --yes wrangler@4.156.0 deploy)
-.venv/bin/python -m tools.worker_secrets | (cd worker && npx --yes wrangler@4.156.0 secret bulk)
-if [ -f .vault.enc ]; then .venv/bin/python -m tools.worker_secrets --connect; fi
+if .venv/bin/python -m tools.worker_secrets --have-key; then
+  .venv/bin/python -m tools.worker_secrets --push
+  .venv/bin/python -m tools.worker_secrets --connect
+else
+  echo "The worker's code is deployed. Its secrets were left as they are: this Mac no longer holds the key."
+fi

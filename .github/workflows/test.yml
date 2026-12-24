@@ -5,7 +5,7 @@ name: test
 on:
   push:
     branches: [main]
-    paths: ["pipeline/**", "tests/**", "fonts/**", "music/catalog.json", "requirements.txt", ".github/workflows/test.yml"]
+    paths: ["pipeline/**", "tests/**", "tools/**", "worker/**", "fonts/**", "music/catalog.json", "requirements.lock", ".github/workflows/**"]
   workflow_dispatch:
 
 permissions:
@@ -19,16 +19,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      # Actions are named by exact commit, and Python packages are installed from a list that fixes
+      # every package (also the ones our packages pull in) to an exact file by checksum, with no cache.
+      # A new or altered release of anything cannot get into the job that opens the secrets.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1         # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0     # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
       - name: Install ffmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: Install Python packages
-        run: pip install -q -r requirements.txt
-      - name: Which days get made, and the setup script
+        run: pip install -q --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary :all: -r requirements.lock
+      - name: Which days get made, the setup script, the worker's doors
         timeout-minutes: 5
         run: bash tests/ci.sh logic
       - name: Make stand-in footage

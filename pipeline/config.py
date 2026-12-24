@@ -7,6 +7,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 REPO = "vaibhavgit9210/sikkimapp"
 WORKFLOW = "make.yml"
+# The name the key has among the repository's Actions secrets. It has had this name only since the job was locked
+# down (25 Dec 2026), so a re-run of any older run, with its looser rules, asks for the old name and gets nothing.
+SECRET_NAME = "SIKKIM_VAULT_KEY"
 WORKER_URL = "https://sikkimapp.vaibhavpro9210.workers.dev"
 
 TZ = ZoneInfo("Asia/Kolkata")
@@ -15,6 +18,8 @@ TRIP_START = dt.date(2026, 12, 25)
 TRIP_END = dt.date(2027, 1, 3)
 # Clips can reach iCloud days late on mountain networks, so keep looking a little after the trip.
 LATE_DAYS = 3
+# Videos made on request (the bot, the web button) in one day. The nightly one is on top of these.
+MAKES_A_DAY = 6
 
 FPS = 30
 VLOG_SECONDS = (75, 170)       # shortest worth sending, longest

@@ -7,15 +7,19 @@
 """
 import argparse
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import traceback
+import warnings
 
 import requests
 from PIL import Image, ImageOps
@@ -30,27 +34,65 @@ def note(text: str) -> None:
     """A one-line status the bot shows for /status."""
     try:
         vault.store_put("status", f"{dt.datetime.now(config.TZ):%H:%M} {text}".encode(), sealed=False)
-    except Exception:
+    except (Exception, SystemExit):
         pass
 
 
-def log_error(error: BaseException) -> None:
-    print(vault.clean("".join(traceback.format_exception(error))))
+def private_note(text: str) -> None:
+    """Keep the words of a problem where only the owner's key can read them (tools/peek.py)."""
+    try:
+        notes = json.loads(vault.store_get("problems") or b"[]")
+        notes.append({"at": f"{dt.datetime.now(config.TZ):%d %b %H:%M}", "what": vault.clean(text)[:6000]})
+        vault.store_put("problems", json.dumps(notes[-20:]).encode())
+    except (Exception, SystemExit):
+        pass
+
+
+def log_error(error: BaseException, about: str = "", private: str = "") -> None:
+    """The job's log may be readable by strangers, so it gets only the kind of error and where in this
+    code it happened. The error's own words can quote a caption, a file name, or a reply from Apple or
+    Google: those go into a sealed note instead."""
+    words = vault.clean("".join(traceback.format_exception(error)))
+    if not os.environ.get("GITHUB_ACTIONS"):
+        print(f"{about} {private}\n{words}")
+        return
+    frames = traceback.extract_tb(error.__traceback__)
+    ours = [f for f in frames if "/pipeline/" in f.filename and "site-packages" not in f.filename]
+    trail = " > ".join(f"{pathlib.Path(f.filename).name}:{f.lineno}" for f in [*ours[-5:], *frames[-1:]])
+    print(f"[problem] {about or 'error'}: {type(error).__name__} at {trail}")
+    private_note(f"{about} {private}\n{words}")
+
+
+def own_name(shot, suffix: str) -> str:
+    """A file name of our own for a download. iCloud's ids can hold "/" and "+", and two clips can share a camera name."""
+    return hashlib.sha256(shot.id.encode()).hexdigest()[:20] + suffix
 
 
 def today_here() -> dt.date:
     return dt.datetime.now(config.TZ).date()
 
 
+DAY_WORD = re.compile(r"today|yesterday|\d{1,2}|\d{4}-\d{2}-\d{2}", re.ASCII)
+BAD_DAY = ("I can make a day of the trip so far: /make today, /make yesterday, /make 3 (trip day 3) or /make 2026-12-27. "
+           "For the newest footage of all, whatever its day, send /make latest.")
+TOO_MANY = (f"That is {config.MAKES_A_DAY} videos asked for today, which is the limit for one day. "
+            "The nightly video is not affected, and you can ask again after midnight.")
+
+
 def parse_day(word: str, today: dt.date) -> dt.date:
+    """The day asked for: a day of the trip that has begun. Anything else is refused in fixed words, so what was
+    typed is never repeated back, and whoever gets hold of the button cannot dig some other day out of the library."""
     word = (word or "today").strip().lower()
-    if word == "today":
-        return today
-    if word == "yesterday":
-        return today - dt.timedelta(days=1)
-    if word.isdigit():
-        return config.TRIP_START + dt.timedelta(days=int(word) - 1)
-    return dt.date.fromisoformat(word)
+    if not DAY_WORD.fullmatch(word):
+        raise ValueError(BAD_DAY)
+    try:
+        day = (today if word == "today" else today - dt.timedelta(days=1) if word == "yesterday" else
+               config.TRIP_START + dt.timedelta(days=int(word) - 1) if word.isdigit() else dt.date.fromisoformat(word))
+    except ValueError:
+        raise ValueError(BAD_DAY) from None
+    if not config.TRIP_START <= day <= min(today, config.TRIP_END):
+        raise ValueError(BAD_DAY)
+    return day
 
 
 def day_start(day: dt.date) -> dt.datetime:
@@ -63,8 +105,6 @@ def kicker(day: dt.date) -> str:
 
 def open_icloud(secrets: dict, bot: Telegram, session_dir: pathlib.Path):
     blob = vault.store_get("session")
-    if blob:
-        vault.unpack_dir(blob, session_dir)
 
     def code_from_owner(attempt: int) -> str | None:
         vault.store_delete("code")
@@ -80,7 +120,24 @@ def open_icloud(secrets: dict, bot: Telegram, session_dir: pathlib.Path):
             time.sleep(5)
         return None
 
-    return icloud.sign_in(secrets["apple_id"], secrets["apple_password"], session_dir, code_from_owner)
+    for last in (False, True):
+        shutil.rmtree(session_dir, ignore_errors=True)
+        if blob:
+            vault.unpack_dir(blob, session_dir)
+        try:
+            return icloud.sign_in(secrets["apple_id"], secrets.get("apple_password"), session_dir, code_from_owner)
+        except icloud.NeedsPassword:
+            if last:
+                raise
+            time.sleep(60)      # one refusal can be a hiccup at Apple's end: ask once more, from the saved copy, before believing it
+
+
+def once_a_day(bot: Telegram, name: str, text: str) -> None:
+    """Say something that stays true for a while without repeating it on every run."""
+    today = today_here().isoformat().encode()
+    if vault.store_get(name, sealed=False) != today:
+        bot.say(text)
+        vault.store_put(name, today, sealed=False)
 
 
 def days_to_make(shots: list, state: dict, today: dt.date) -> list[dt.date]:
@@ -124,7 +181,7 @@ class Day:
             for version in versions:
                 try:
                     got = icloud.fetch(self.api, shot, version, dest)
-                except (requests.RequestException, OSError) as problem:
+                except (requests.RequestException, OSError, icloud.ix.PyiCloudException) as problem:    # the library wraps a refused download in its own kind
                     error = problem
                     continue
                 if got:
@@ -149,7 +206,7 @@ class Day:
                    "time": f"{shot.taken:%H:%M}", "alt": shot.alt, "place": places.name(shot.lat, shot.lon)}
             try:
                 if shot.kind == "video":
-                    proxy = self.fetch(shot, ("thumb", "medium", "original"), folder / f"{shot.id[:12]}.mp4")
+                    proxy = self.fetch(shot, ("thumb", "medium", "original"), folder / own_name(shot, ".mp4"))
                     if proxy is None:
                         continue
                     info = media.probe(proxy)
@@ -158,14 +215,14 @@ class Day:
                     clip_n += 1
                     row.update(id=f"C{clip_n:02d}", proxy=proxy, seconds=info["duration"], vertical=info["vertical"])
                 else:
-                    proxy = self.fetch(shot, ("medium", "thumb"), folder / f"{shot.id[:12]}.jpg")
+                    proxy = self.fetch(shot, ("medium", "thumb"), folder / own_name(shot, ".jpg"))
                     if proxy is None:
                         continue
-                    upright = ImageOps.exif_transpose(Image.open(proxy))
+                    upright = ImageOps.exif_transpose(Image.open(proxy, formats=["JPEG"]))    # Apple's own copy is a JPEG: read nothing else
                     photo_n += 1
                     row.update(id=f"P{photo_n:02d}", proxy=proxy, seconds=0.0, vertical=upright.height > upright.width)
             except Exception as error:          # one unreadable file must not sink the day
-                print(f"[skip] {shot.name}: {type(error).__name__}: {vault.clean(error)}")
+                log_error(error, "skipped one file", shot.name)
                 continue
             rows.append(row)
         return rows
@@ -197,10 +254,10 @@ class Day:
                     big = asset.size > config.ORIGINAL_MAX_BYTES or spent + asset.size > config.ORIGINALS_TOTAL_BYTES
                     try:
                         path = self.fetch(asset, ("medium", "original") if big else ("original", "medium"),
-                                          folder / asset.name) or row["proxy"]
+                                          folder / own_name(asset, pathlib.Path(asset.name).suffix.lower())) or row["proxy"]
                         info = media.probe(path)
                     except Exception as error:      # use the small copy rather than lose the shot
-                        print(f"[small copy used] {row['name']}: {type(error).__name__}: {vault.clean(error)}")
+                        log_error(error, "used the small copy of one clip", row["name"])
                         path, info = row["proxy"], media.probe(row["proxy"])
                     spent += path.stat().st_size
                     if row["place"] is None and info["gps"]:        # the file itself says where it was shot
@@ -247,12 +304,21 @@ class Day:
         size = config.shape("vertical" if vertical else "wide")
 
         note(f"{self.label}: planning the edit")
-        reel_path, rows = reel.build(rows, self.work / "reel", vertical)
+        reel_path, rows = reel.build(rows, self.work / "reel", vertical,
+                                     lambda item, error: log_error(error, "left one file off the reel", item["name"]))
         used = self.state["music"]
         plan, why = director.ask_gemini(self.secrets["gemini_key"], reel_path, rows[-1]["end"],
-                                        director.brief(rows, CATALOG, used, self.day, vertical)) if self.secrets.get("gemini_key") else (None, "no key")
+                                        director.brief(rows, CATALOG, used, self.day, vertical),
+                                        detail=private_note) if self.secrets.get("gemini_key") else (None, "no key")
         by_ai = plan is not None
-        resolved = director.resolve(plan or director.plain_plan(rows, self.day), rows, CATALOG, used, self.day)
+        try:
+            resolved = director.resolve(plan or director.plain_plan(rows, self.day), rows, CATALOG, used, self.day)
+        except Exception as error:      # a plan odd enough to trip the checks must not cost the day: make the plain edit
+            if not by_ai:
+                raise
+            log_error(error, "the AI's plan could not be used")
+            by_ai, why = False, "its plan could not be used"
+            resolved = director.resolve(director.plain_plan(rows, self.day), rows, CATALOG, used, self.day)
         scripts = director.script_text(resolved, self.day)
         if self.dry:
             print("\n\n".join(scripts))
@@ -272,9 +338,11 @@ class Day:
             try:
                 done = render.render(self.dress(resolved, style), size, self.work / style, f"{stem}-{style}")
             except Exception as error:
-                log_error(error)
+                log_error(error, f"the {style} cut did not render")
                 bot.say(f"{self.label}: the {style} cut failed to render ({type(error).__name__}). The other cut is unaffected.")
                 continue
+            for error in done.get("skipped", []):
+                log_error(error, f"left one shot out of the {style} cut")
             length = f"{done['seconds'] // 60:.0f}:{done['seconds'] % 60:02.0f}"
             bot.video(done["small"], f"{self.label} · {resolved['title']} · {style} cut ({length})",
                       *((720, 1280) if vertical else (1280, 720)), done["seconds"])
@@ -285,13 +353,13 @@ class Day:
             try:
                 where = icloud.save_to_photos(self.api, done["master"])
             except Exception as error:
-                print(f"[photos] {type(error).__name__}: {vault.clean(error)}")
+                log_error(error, "saving to Photos")
             if where is None:                   # Photos did not confirm it: iCloud Drive takes any file
                 try:
                     icloud.save_to_drive(self.api, done["master"])
                     where = "drive"
                 except Exception as error:
-                    print(f"[drive] {type(error).__name__}: {vault.clean(error)}")
+                    log_error(error, "saving to iCloud Drive")
             kept.append(where)
             shutil.rmtree(self.work / style, ignore_errors=True)
         if not sent:
@@ -319,6 +387,19 @@ def wind_down(secrets: dict, bot: Telegram) -> None:
                          headers={"Authorization": f"Bearer {secrets['gh_token']}", "Accept": "application/vnd.github+json"}, timeout=30)
     if reply.status_code == 204:
         bot.say("The trip window is over, so I have switched the nightly job off. /make still works if you turn the workflow back on in GitHub.")
+    else:           # or it would go on opening the sealed sign-ins every night with nobody told
+        once_a_day(bot, "told-winddown", f"The trip is over, but I could not switch the nightly job off (GitHub answered {reply.status_code}). "
+                   "Please do it by hand: on GitHub open the repository, Actions, make, and choose Disable workflow.")
+
+
+def quiet_machine() -> None:
+    """On the cloud machine nothing but this app's own short lines may reach the log, whatever goes wrong:
+    no library's log line or warning, and not Python's own account of an error that nobody caught."""
+    logging.disable(logging.CRITICAL)
+    warnings.simplefilter("ignore")
+    sys.excepthook = lambda kind, error, trace: print(f"[problem] the run ended on {kind.__name__}")
+    sys.unraisablehook = lambda unraisable: None
+    threading.excepthook = lambda found: print(f"[problem] a helper thread ended on {found.exc_type.__name__}")
 
 
 def main() -> int:
@@ -332,8 +413,11 @@ def main() -> int:
     if args.mode == "nightly" and today <= config.TRIP_START:
         print("The trip has not produced a finished day yet.")
         return 0
+    if not vault.have_key():
+        print("Setup has not been run yet, so there is nothing to do.")
+        return 0
     if os.environ.get("GITHUB_ACTIONS"):
-        logging.disable(logging.CRITICAL)       # libraries may log account details, and the job's log can be public
+        quiet_machine()         # libraries may log account details, and the job's log can be public
     secrets = vault.load()
     bot = Telegram(secrets["tg_token"], secrets["tg_chat"])
     if args.dry:
@@ -341,19 +425,41 @@ def main() -> int:
     if args.mode == "nightly" and today > config.TRIP_END + dt.timedelta(days=config.LATE_DAYS + 1):
         wind_down(secrets, bot)
         return 0
+    latest = args.mode == "make" and args.day.strip().lower() == "latest"
+    try:                        # settled before iCloud is touched at all
+        target = parse_day(args.day, today) if args.mode == "make" and not latest else None
+    except ValueError:
+        bot.say(BAD_DAY)
+        return 0
 
     work = pathlib.Path(tempfile.mkdtemp(prefix="sikkim-"))
+    work.chmod(0o711)       # the boxed ffmpeg may walk through to a day's files; the session folder inside stays shut to it
     session_dir = work / "session"
-    failed = False
+    if os.environ.get("GITHUB_ACTIONS"):
+        print("[safety] ffmpeg runs boxed in" if media.boxed() else "[safety] ffmpeg could NOT be boxed in on this machine")
+        if not media.boxed():
+            private_note("ffmpeg could not be boxed in: " + media.box_note)
+            once_a_day(bot, "told-box", "A note: the cloud machine would not set up the extra safety box around the video tool "
+                       "tonight, so the videos are being made without it. Everything else is unchanged.")
+    failed, api = False, None
     try:
         try:
             api = open_icloud(secrets, bot, session_dir)
         except icloud.NeedsCode:
             bot.say("I could not sign in to iCloud without a code, so nothing was made this time. Send /make when you can also send the code.")
             return 1
+        except icloud.NeedsPassword:
+            once_a_day(bot, "told-signin", "Apple has ended the saved iCloud sign-in. Your password is not kept in the cloud, so I cannot "
+                       "sign in again by myself. Nothing is lost: when you are back at the Mac, run setup again and the missed days are made.")
+            return 1
         state = json.loads(vault.store_get("state") or b'{"days": {}, "music": []}')
-        latest = args.mode == "make" and args.day.strip().lower() == "latest"
-        target = parse_day(args.day, today) if args.mode == "make" and not latest else None
+        if args.mode == "make" and not args.dry:       # a stolen button must not be able to fill the library and the chat
+            asked = state.get("asked", {}).get(today.isoformat(), 0)
+            if asked >= config.MAKES_A_DAY:
+                bot.say(TOO_MANY)
+                return 0
+            state["asked"] = {today.isoformat(): asked + 1}
+            vault.store_put("state", json.dumps(state).encode())
         since = day_start(target or (today - dt.timedelta(days=30) if latest else config.TRIP_START))
         shots = icloud.shots_since(api, since.astimezone(dt.timezone.utc))
         if latest:                              # the most recent day that has any footage
@@ -362,14 +468,14 @@ def main() -> int:
                 bot.say("No camera photos or videos have reached iCloud in the last 30 days.")
         else:
             days = [target] if target else days_to_make(shots, state, today)
-        print(f"{len(shots)} camera items found; {len(days)} day(s) to make")
+        print(f"{len(days)} day(s) to make")       # how much was shot is nobody else's business: the count stays out of the log
         for day in days:
             try:
                 Day(day, [s for s in shots if s.day == day], api, secrets, bot, state,
                     work / day.isoformat(), since.astimezone(dt.timezone.utc), args.dry).run()
             except Exception as error:
                 failed = True
-                log_error(error)
+                log_error(error, "a day's video was not made")
                 bot.say(f"Something went wrong making {day:%a %-d %b} ({type(error).__name__}). I will try again on the next run.")
             finally:
                 shutil.rmtree(work / day.isoformat(), ignore_errors=True)
@@ -378,14 +484,21 @@ def main() -> int:
         note("idle")
     except Exception as error:
         failed = True
-        log_error(error)
-        bot.say(f"The run stopped early ({type(error).__name__}: {vault.clean(error)[:150]}). I will try again on the next run.")
+        log_error(error, "the run stopped early")
+        bot.say(f"The run stopped early ({type(error).__name__}). I will try again on the next run.")     # never the error's own words
     finally:
-        if session_dir.exists() and any(session_dir.iterdir()):
-            vault.store_put("session", vault.pack_dir(session_dir))
-        shutil.rmtree(work, ignore_errors=True)
+        try:
+            # Only a session that just worked replaces the saved one: a refused or half-finished sign-in must not.
+            if api is not None and session_dir.exists() and any(session_dir.iterdir()):
+                vault.store_put("session", vault.pack_dir(session_dir))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)         # whatever happened, no sign-in stays behind in a temp folder
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as error:      # nothing reaches the log as a raw traceback
+        log_error(error, "the run could not start")
+        sys.exit(1)

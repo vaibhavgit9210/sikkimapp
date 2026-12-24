@@ -4,7 +4,7 @@
 # The outcome of each stage is also written as an annotation, which can be read without signing in.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-tmp="${RUNNER_TEMP:-/tmp}/sikkim-test"
+tmp="/tmp/sikkim-test"      # under /tmp, as the real job's work folder is, so the boxed ffmpeg is tried on the same footing
 mkdir -p "$tmp"
 log="$tmp/$1.log"
 note() {    # note <notice|error> <title>: the end of the stage's log as one annotation
@@ -26,8 +26,19 @@ print('zscale (HDR clips):', media.has_filter('zscale'), '| processors:', os.cpu
     bash tests/make_clips.sh "$tmp/clips" >> "$log" 2>&1
     status=$? ;;
   logic)
-    { python tests/test_main.py && python tests/test_setup.py; } 2>&1 | grep -E "^(ok|BAD|PROBLEMS)" > "$log"
-    status=${PIPESTATUS[0]} ;;
+    # Every test runs even if an earlier one fails, and the log is kept short enough to fit the annotation whole:
+    # each test's count, anything BAD, and for the box (the one thing only this machine can prove) every line.
+    status=0
+    : > "$log"
+    for run in "python tests/test_box.py" "python tests/test_main.py" "python tests/test_signin.py" "python tests/test_setup.py" "node tests/test_worker.mjs"; do
+      failed=0
+      out=$($run 2>&1) || failed=1
+      echo "== ${run#* }: $(grep -c '^ok' <<< "$out") ok$([ $failed = 1 ] && echo ', FAILED')" >> "$log"
+      case "$run" in *test_box*) grep -E "^ok" <<< "$out" >> "$log" ;; esac
+      grep -E "^(BAD|PROBLEMS: \[)" <<< "$out" >> "$log"
+      if [ $failed = 1 ] && ! grep -qE "^BAD" <<< "$out"; then tail -n 4 <<< "$out" >> "$log"; fi
+      [ $failed = 1 ] && status=1
+    done ;;
   render|day)
     python "tests/test_$1.py" "$tmp/clips" "$tmp/$1" > "$log" 2>&1
     status=$? ;;

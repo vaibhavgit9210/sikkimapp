@@ -5,6 +5,7 @@ gather small copies, build the reel, plan (rule-based), fetch originals, render,
 """
 import datetime as dt
 import json
+import os
 import pathlib
 import shutil
 import sys
@@ -27,6 +28,22 @@ for n, path in enumerate(sorted(clips.glob("IMG_*"))):
         taken=dt.datetime.combine(day, dt.time(9 + n, 15), config.TZ), added=dt.datetime.now(dt.timezone.utc),
         size=path.stat().st_size, favorite=n == 3, lat=lat, lon=lon, alt=alt, asset=path))
 
+# A file with a camera's name that is not a video at all (anything can be saved into a photo library): it must be
+# passed over, and the day made from the rest.
+junk = clips.parent / "not-a-video" / "IMG_0666.MOV"
+junk.parent.mkdir(exist_ok=True)
+junk.write_bytes(b"\x00\x00\x00\x18ftypqt  " + os.urandom(200_000))
+shots.append(icloud.Shot(id="id66xxxxxxxxxxxx", name=junk.name, kind="video", taken=dt.datetime.combine(day, dt.time(8, 5), config.TZ),
+                         added=dt.datetime.now(dt.timezone.utc), size=junk.stat().st_size, favorite=True, lat=None, lon=None, alt=None, asset=junk))
+
+
+def tags_of_place(path) -> list[str]:
+    """Every tag in a file that says where it was shot."""
+    raw = json.loads(media.run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", path]).stdout)
+    tags = {**raw["format"].get("tags", {}), **{k: v for stream in raw["streams"] for k, v in stream.get("tags", {}).items()}}
+    return [name for name in tags if "location" in name.lower() or "gps" in name.lower()]
+
+
 # Apple's small copy of a slo-mo clip has the slow motion baked in, so it runs four times as long as the original.
 slow_small = clips.parent / "slow-small.mp4"
 media.ffmpeg("-i", clips / "IMG_0004.MOV", "-vf", "setpts=4*PTS,fps=30,scale=640:-2", "-an", slow_small)
@@ -40,16 +57,25 @@ def fake_fetch(api, shot, version, dest):          # "iCloud" hands back the loc
 class FakeBot:
     def __init__(self): self.said, self.videos = [], []
     def say(self, text): self.said.append(text)
-    def video(self, path, caption, w, h, seconds): self.videos.append((path.name, caption, w, h, round(seconds, 1), path.stat().st_size))
+    def video(self, path, caption, w, h, seconds):
+        self.videos.append((path.name, caption, w, h, round(seconds, 1), path.stat().st_size))
+        placed.extend(tags_of_place(path))
 
 
-saved, notes, cuts = [], [], []
-real_render = render.render
+saved, notes, cuts, placed, on_reel = [], [], [], [], []
+real_render, real_reel = render.render, main.reel.build
 icloud.fetch = fake_fetch
-icloud.save_to_photos = lambda api, path, album=None: (saved.append((path.name, media.probe(path), path.stat().st_mtime)), "album")[1]
+icloud.save_to_photos = lambda api, path, album=None: (saved.append((path.name, media.probe(path), path.stat().st_mtime)), placed.extend(tags_of_place(path)), "album")[2]
+def watched_reel(*a, **k):
+    reel_path, rows = real_reel(*a, **k)
+    placed.extend(tags_of_place(reel_path))
+    on_reel.extend(r["name"] for r in rows)
+    return reel_path, rows
+main.reel.build = watched_reel
 render.render = lambda cut, *a, **k: (cuts.append(cut), real_render(cut, *a, **k))[1]
-main.note = notes.append
+main.note = main.private_note = notes.append
 vault.store_get = lambda name, sealed=True: None       # no shape setting stored
+vault.store_put = vault.store_delete = lambda *a, **k: None     # and nothing here may reach the real store
 
 bot, state = FakeBot(), {"days": {}, "music": []}
 ok = main.Day(day, shots, None, {}, bot, state, out, None).run()
@@ -79,5 +105,9 @@ if not any("Rumtek Monastery" in s for s in subs): problems.append("the file's o
 if not any("Tsomgo Lake" in s or "MG Marg" in s for s in subs): problems.append("no place line from the iCloud location")
 if not slow or any(a > 2.4 or d < 0.5 for a, d in slow): problems.append("slo-mo clip not mapped onto the original's clock")
 if any("failed" in s or "wrong" in s for s in bot.said): problems.append("a failure message was sent")
+if junk.name in on_reel or any(s["row"]["name"] == junk.name for s in used): problems.append("the file that is not a video was used")
+if len(on_reel) != len(shots) - 1: problems.append("the reel does not hold every readable file of the day")
+if not tags_of_place(clips / "IMG_0005.MOV"): problems.append("the test clip that should carry a location tag has none (the check below would prove nothing)")
+if placed: problems.append(f"a location tag left the job in the reel or a finished video: {placed}")
 print("PROBLEMS:", problems or "none")
 sys.exit(1 if problems else 0)

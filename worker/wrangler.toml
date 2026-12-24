@@ -2,6 +2,9 @@ name = "sikkimapp"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
+# Every upload of a worker also gets an address of its own, which goes on answering with that upload's code and
+# settings for good. The very first upload here had no keys yet. Off, so only the current one can be reached.
+preview_urls = false
 
 kv_namespaces = [{ binding = "STORE", id = "a31c4a57a5044ece8cb9edee1922ed3a" }]
 
