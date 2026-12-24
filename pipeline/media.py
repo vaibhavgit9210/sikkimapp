@@ -1,6 +1,7 @@
 """ffmpeg and ffprobe: read what a file is, and measure where a clip is steady."""
 import functools
 import json
+import os
 import re
 import subprocess
 
@@ -11,8 +12,16 @@ class FFmpegError(RuntimeError):
     pass
 
 
+# No single ffmpeg command here should need anything like this long; one that does is stuck.
+PATIENCE = float(os.environ.get("FFMPEG_TIMEOUT", 900))
+
+
 def run(args: list[str], **kw) -> subprocess.CompletedProcess:
-    done = subprocess.run([str(a) for a in args], capture_output=True, **kw)
+    args = [str(a) for a in args]
+    try:
+        done = subprocess.run(args, capture_output=True, timeout=PATIENCE, **kw)
+    except subprocess.TimeoutExpired:
+        raise FFmpegError(f"{args[0]} was still running after {PATIENCE:.0f}s and was stopped: {' '.join(args)[:900]}") from None
     if done.returncode:
         tail = done.stderr.decode(errors="replace").strip().splitlines()[-6:]
         raise FFmpegError(f"{args[0]} failed: " + " | ".join(tail))
@@ -90,9 +99,8 @@ def best_window(scores: np.ndarray, want: float, total: float, step: float = 0.5
 
 def quiet_gaps(path, total: float) -> list[tuple[float, float]]:
     """Pauses in the sound, so a spoken line can be cut between words and not through one."""
-    out = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-vn",
-                          "-af", "silencedetect=noise=-34dB:d=0.18", "-f", "null", "-"],
-                         capture_output=True, text=True).stderr
+    out = run(["ffmpeg", "-hide_banner", "-nostdin", "-i", path, "-vn",
+               "-af", "silencedetect=noise=-34dB:d=0.18", "-f", "null", "-"]).stderr.decode(errors="replace")
     starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", out)]
     ends = [float(x) for x in re.findall(r"silence_end: (-?[\d.]+)", out)]
     if len(starts) > len(ends):

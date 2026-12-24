@@ -5,6 +5,7 @@
 import json
 import pathlib
 import sys
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from pipeline import config, media, render  # noqa: E402
@@ -46,7 +47,9 @@ for style in ("vlog", "cinematic"):
     for shape in ("wide", "vertical"):
         size = config.shape(shape)
         spec = cut(style)
+        began = time.time()
         done = render.render(spec, size, out / f"{style}-{shape}", f"{style}-{shape}")
+        print(f"    {style} {shape}: rendered in {time.time() - began:.0f}s", flush=True)
         want = sum(s["dur"] for s in spec["shots"])
         for kind in ("master", "small"):
             info = media.probe(done[kind])

@@ -11,10 +11,13 @@ on:
 permissions:
   contents: read
 
+env:
+  FFMPEG_TIMEOUT: "300"     # a stuck ffmpeg command fails with its command line instead of hanging the job
+
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -25,5 +28,13 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: Install Python packages
         run: pip install -q -r requirements.txt
-      - name: Run the tests
-        run: bash tests/ci.sh
+      - name: Make stand-in footage
+        timeout-minutes: 10
+        run: bash tests/ci.sh clips
+      - name: Render both styles in both shapes
+        timeout-minutes: 20
+        run: bash tests/ci.sh render
+      - name: A whole day with stand-in services
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: bash tests/ci.sh day

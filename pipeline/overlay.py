@@ -61,14 +61,18 @@ class Plate:
             y += px * self.scale * 1.22
         return y
 
-    def save(self, path: pathlib.Path) -> pathlib.Path:
+    def save(self, path: pathlib.Path) -> tuple[pathlib.Path, int, int]:
+        """Write only the part that has anything on it (laying a full frame over every video
+        frame is slow). Returns the file and where its top-left corner sits in the frame."""
         shadow = self.shade.filter(ImageFilter.GaussianBlur(7 * self.scale))
         shadow = shadow.point(lambda v: min(255, int(v * 1.6)))
         out = Image.new("RGBA", self.size, (0, 0, 0, 0))
         out.putalpha(shadow)
         out.alpha_composite(self.ink)
-        out.save(path)
-        return path
+        box = out.getchannel("A").getbbox() or (0, 0, 2, 2)
+        left, top = box[0] // 2 * 2, box[1] // 2 * 2
+        out.crop((left, top, min(self.size[0], box[2] + box[2] % 2), min(self.size[1], box[3] + box[3] % 2))).save(path)
+        return path, left, top
 
 
 def text_block_height(size, text, weight, px, tracking=0.0, margin=0.07) -> float:
@@ -78,7 +82,7 @@ def text_block_height(size, text, weight, px, tracking=0.0, margin=0.07) -> floa
     return len(rows) * px * scale * 1.22
 
 
-def title_plate(path, size, kicker: str, title: str, style: str) -> pathlib.Path:
+def title_plate(path, size, kicker: str, title: str, style: str) -> tuple[pathlib.Path, int, int]:
     """The opening card: 'SIKKIM · DAY 3' and the day's title."""
     plate = Plate(size)
     vertical = size[1] > size[0]
@@ -97,7 +101,7 @@ def title_plate(path, size, kicker: str, title: str, style: str) -> pathlib.Path
     return plate.save(path)
 
 
-def caption_plate(path, size, text: str, sub: str, floor: float) -> pathlib.Path:
+def caption_plate(path, size, text: str, sub: str, floor: float) -> tuple[pathlib.Path, int, int]:
     """A caption in the lower left. `floor` is how far up from the bottom it must stay (0..1)."""
     plate = Plate(size)
     height = (text_block_height(size, text, "SemiBold", 44) if text else 0) + (34 * plate.scale * 1.22 if sub else 0)
@@ -109,7 +113,7 @@ def caption_plate(path, size, text: str, sub: str, floor: float) -> pathlib.Path
     return plate.save(path)
 
 
-def credit_plate(path, size, text: str, floor: float) -> pathlib.Path:
+def credit_plate(path, size, text: str, floor: float) -> tuple[pathlib.Path, int, int]:
     """The small music credit at the end."""
     plate = Plate(size)
     height = text_block_height(size, text, "Medium", 22, 0.02)
@@ -118,20 +122,18 @@ def credit_plate(path, size, text: str, floor: float) -> pathlib.Path:
 
 
 def label_plate(path, size, text: str) -> pathlib.Path:
-    """A clip number in a black box, for the review reel the AI watches."""
-    img = Image.new("RGBA", size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+    """A clip number in a black box, for the review reel the AI watches. Sits in the top-left corner."""
     fnt = font("SemiBold", min(size) * 0.085)
-    width = fnt.getlength(text)
-    draw.rectangle((0, 0, width + 16, fnt.size * 1.5), fill=(0, 0, 0, 235))
-    draw.text((8, fnt.size * 0.12), text, font=fnt, fill=(255, 255, 255, 255))
+    img = Image.new("RGBA", (int(fnt.getlength(text) + 17) // 2 * 2, int(fnt.size * 1.5) // 2 * 2), (0, 0, 0, 235))
+    ImageDraw.Draw(img).text((8, fnt.size * 0.12), text, font=fnt, fill=(255, 255, 255, 255))
     img.save(path)
     return path
 
 
-def still(photo, path, size: tuple[int, int], room: float = 1.12) -> pathlib.Path:
+def still(photo, path, size: tuple[int, int], room: float = 2.0) -> pathlib.Path:
     """A photo made ready for the video: turned upright, filled to the frame (with a soft
-    blurred surround if it is the other way up), with spare edge for a slow zoom."""
+    blurred surround if it is the other way up). Twice the frame's size, so the slow zoom
+    laid over it moves in half-pixel steps and does not shake."""
     target = (int(size[0] * room) // 2 * 2, int(size[1] * room) // 2 * 2)
     img = ImageOps.exif_transpose(Image.open(photo)).convert("RGB")
     same_way = (img.width >= img.height) == (target[0] >= target[1])
