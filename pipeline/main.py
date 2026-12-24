@@ -432,15 +432,18 @@ def main() -> int:
         bot.say(BAD_DAY)
         return 0
 
+    if os.environ.get("GITHUB_ACTIONS"):
+        # Files from the library are read by ffmpeg only inside its box. A machine that will not set the box up
+        # makes nothing: no iCloud sign-in, no download. The days wait in iCloud and are made when it works again.
+        print("[safety] ffmpeg runs boxed in" if media.boxed() else "[safety] ffmpeg could NOT be boxed in on this machine: nothing is made")
+        if not media.boxed():
+            private_note("ffmpeg could not be boxed in: " + media.box_note)
+            once_a_day(bot, "told-box", "The cloud machine would not set up the safety box around the video tool, so I have made nothing "
+                       "rather than run it without. Nothing is lost: I try again on every run, and the missed days are made as soon as it works.")
+            return 1
     work = pathlib.Path(tempfile.mkdtemp(prefix="sikkim-"))
     work.chmod(0o711)       # the boxed ffmpeg may walk through to a day's files; the session folder inside stays shut to it
     session_dir = work / "session"
-    if os.environ.get("GITHUB_ACTIONS"):
-        print("[safety] ffmpeg runs boxed in" if media.boxed() else "[safety] ffmpeg could NOT be boxed in on this machine")
-        if not media.boxed():
-            private_note("ffmpeg could not be boxed in: " + media.box_note)
-            once_a_day(bot, "told-box", "A note: the cloud machine would not set up the extra safety box around the video tool "
-                       "tonight, so the videos are being made without it. Everything else is unchanged.")
     failed, api = False, None
     try:
         try:

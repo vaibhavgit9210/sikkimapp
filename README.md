@@ -85,7 +85,9 @@ machine every ffmpeg command runs boxed in: as a user that owns nothing, with no
 other programs, no way to become anyone else, and one folder to write its result into. A file made
 to take ffmpeg over could spoil that day's video; it could not read the key or the iCloud session,
 and it would have nowhere to send anything. `tests/test_box.py` tries the box for real on every push.
-A file ffmpeg cannot read at all is passed over and the day is made from the rest.
+If the cloud machine ever refuses to set the box up, the job makes nothing that run and says so; the
+days wait in iCloud and are made once it works again. A file ffmpeg cannot read at all is passed over
+and the day is made from the rest.
 
 **Words from the AI are not trusted either.** It has just watched footage that anyone could have put
 in front of the camera. Its plan is checked shot by shot against the real clips, and its words reach

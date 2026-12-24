@@ -107,7 +107,8 @@ copies back into his Photos library (album "Sikkim Vlogs"). Built 24 Dec 2026 fo
   is the file it writes** (it is written in a throwaway `.box-*` room and taken back only if it is a plain file);
   inputs must be readable by anyone (work root is 0711, the session folder inside 0700); a path under the repo
   (music) is copied into the room. `tests/test_box.py` proves the box on GitHub's machine; on this Mac there is
-  no box. If the machine refuses the box the job still runs, says so once a day, and notes why (`tools.peek`).
+  no box. **If the cloud machine refuses the box, the job makes nothing** (no iCloud sign-in either), says so
+  once a day, notes why (`tools.peek`) and ends as failed; the days wait in iCloud and are made when it works again.
   The key is also popped out of the environment at first read, and photos are opened as JPEG only.
 - The job never overwrites the saved iCloud session with one from a sign-in that did not work, and asks twice
   before believing a refusal (`main.open_icloud`). `tests/test_signin.py` runs the real library against a
@@ -155,6 +156,14 @@ node tests/test_worker.mjs                                # the worker's doors (
 .venv/bin/python tests/test_render.py $S/clips $S/out     # both styles, both shapes
 .venv/bin/python tests/test_day.py $S/clips $S/day        # a whole day with fake iCloud/Telegram
 .venv/bin/python -m pipeline.main --mode make --day latest --dry    # real iCloud + Gemini, nothing rendered
+```
+
+Before pushing a workflow change, check that the files load at all (on 25 Dec a plain `run:` line holding
+`--only-binary :all: -r ...` made GitHub refuse both files, and a refused file runs nothing and says so only
+as a failed run named after the file's path):
+
+```bash
+ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f); puts "#{f} loads" }' .github/workflows/*.yml
 ```
 
 Pushing to `main` runs the same tests on Linux. Read the result without signing in:

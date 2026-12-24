@@ -154,6 +154,21 @@ check("the cloud log gets the kind of error and the place in the code, nothing e
 kept = json.loads(store["problems"])[-1]["what"]
 check("  its own words go to the sealed note, with the link taken out", "IMG_1234.MOV" in kept and "Max retries" in kept and "secret-download-link" not in kept)
 
+# On the cloud machine, no box means no video: files from the library are never read by ffmpeg outside it.
+was_boxed, media.boxed = media.boxed, lambda: False
+os.environ["GITHUB_ACTIONS"] = "true"
+shown = io.StringIO()
+with contextlib.redirect_stdout(shown):
+    first = run(["--mode", "nightly"], D(29), late + [shot("c1", D(28))], never)
+    told = list(said)
+    again = run(["--mode", "make", "--day", "today"], D(29), late + [shot("d1", D(29))], never)
+if on_cloud is None:
+    os.environ.pop("GITHUB_ACTIONS")
+media.boxed = was_boxed
+check("the cloud machine refuses the box: nothing is made, iCloud is not opened, the run counts as failed",
+      first == 1 and again == 1 and not made and "could NOT be boxed in" in shown.getvalue())
+check("  and the owner is told once that day, in plain words", len(told) == 1 and "safety box" in told[0] and not said)
+
 def wind(code):
     said.clear(); store.pop("told-winddown", None)
     real, main.requests = main.requests, type("R", (), {"put": staticmethod(lambda *a, **k: type("Reply", (), {"status_code": code})())})

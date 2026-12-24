@@ -31,7 +31,9 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
       - name: Install Python packages
-        run: pip install -q --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary :all: -r requirements.lock
+        # (written as a block: ":all: " on a plain line is read as a key, and GitHub then refuses the whole file)
+        run: |
+          pip install -q --disable-pip-version-check --no-cache-dir --require-hashes --no-deps --only-binary :all: -r requirements.lock
       - name: Which days get made, the setup script, the worker's doors
         timeout-minutes: 5
         run: bash tests/ci.sh logic

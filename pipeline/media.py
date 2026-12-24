@@ -49,11 +49,15 @@ def _boxed_ok() -> bool:
     checks = (f'test "$(id -u)" = {NOBODY} && ! cat "$1" 2>/dev/null && test "$(grep -c : /proc/net/dev)" = 1 '
               "&& ! ls /run/* >/dev/null 2>&1 && ! sudo -n true 2>/dev/null && ffmpeg -version >/dev/null")
     try:
-        done = subprocess.run([*BOX, "timeout", "30", "sh", "-c", checks, "probe", str(private / "secret")],
-                              capture_output=True, timeout=60, env=PLAIN, cwd="/")
-        box_note = "" if done.returncode == 0 else f"exit {done.returncode}: {done.stderr.decode(errors='replace')[-300:]}"
-    except Exception as error:
-        box_note = type(error).__name__
+        for attempt in range(2):        # a second try, so that one slow start of the machine is not taken for a refusal
+            try:
+                done = subprocess.run([*BOX, "timeout", "30", "sh", "-c", checks, "probe", str(private / "secret")],
+                                      capture_output=True, timeout=60, env=PLAIN, cwd="/")
+                box_note = "" if done.returncode == 0 else f"exit {done.returncode}: {done.stderr.decode(errors='replace')[-300:]}"
+            except Exception as error:
+                box_note = type(error).__name__
+            if not box_note:
+                break
     finally:
         shutil.rmtree(private, ignore_errors=True)
     return not box_note
