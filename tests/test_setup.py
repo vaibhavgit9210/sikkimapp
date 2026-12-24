@@ -57,7 +57,7 @@ def load_setup(argv):
     spec.loader.exec_module(module)
     module.SESSION = tmp / "session"
     module.requests = types.SimpleNamespace(get=fake_request("GET"), post=fake_request("POST"), put=fake_request("PUT"))
-    module.subprocess = types.SimpleNamespace(run=lambda args, **kw: (seen["ran"].append([pathlib.Path(a).name for a in args]), types.SimpleNamespace(returncode=0))[1])
+    module.subprocess = types.SimpleNamespace(run=lambda args, **kw: (seen["ran"].append([pathlib.Path(a).name for a in args]), seen.update(args=args), types.SimpleNamespace(returncode=0))[2])
     return module
 
 
@@ -91,6 +91,17 @@ load_setup([]).main()
 check("a second run asks nothing and changes nothing", seen["ran"] == [] and seen["dispatch"] is None)
 load_setup(["live"]).main()
 check("'live' sends everything to the cloud again", seen["ran"] == [["bash", "deploy.sh"]] and seen["dispatch"] is not None)
+
+setup = load_setup([])
+setup.sys = types.SimpleNamespace(platform="darwin", executable="/venv/python", argv=["setup.py", "apple"])
+opened = setup.open_window()
+launcher = pathlib.Path(seen["args"][1]).read_text().splitlines()
+check("with no keyboard it opens itself in a Terminal window", opened == 0 and seen["ran"][-1] == ["open", "setup.command"]
+      and launcher[3].startswith("/venv/python -u ") and launcher[3].endswith("tools/setup.py apple 2>&1 | tee .setup.log"))
+try:
+    raise ConnectionError("Max retries exceeded with url: /bot123:ABC/getMe (Caused by X)")    # what requests says when the network drops
+except ConnectionError as error:
+    check("an error is reported without the token it carried", "ABC" not in vault.clean(error) and setup.where(error).startswith("test_setup.py:"))
 
 print("PROBLEMS:", problems or "none")
 sys.exit(1 if problems else 0)

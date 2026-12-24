@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""One-time setup. Run it yourself in a terminal:
+"""One-time setup. Run it yourself:
 
     cd ~/Documents/personal/me/sikkimapp && .venv/bin/python tools/setup.py
 
 It asks for four things and checks each one as you give it. Nothing you type is
 shown or printed back. Everything is saved sealed in this folder (never committed).
+Run from somewhere with no keyboard (typed after "!" inside Claude Code), it opens
+itself in a Terminal window, and what that window prints is copied to .setup.log.
 Run it again any time: finished steps are skipped. To redo one, name it:
 
     .venv/bin/python tools/setup.py apple        (or telegram, gemini, github)
@@ -15,9 +17,12 @@ import base64
 import datetime as dt
 import getpass
 import pathlib
+import shlex
 import subprocess
 import sys
+import tempfile
 import time
+import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
@@ -61,7 +66,7 @@ def step_apple(secrets: dict) -> None:
     try:
         newest = next(iter(icloud.library(api).recently_added()), None)
     except Exception as error:
-        print(f"\nSigned in, but Photos could not be read: {type(error).__name__}: {error}")
+        print(f"\nSigned in, but Photos could not be read: {type(error).__name__}: {vault.clean(error)}")
         raise SystemExit(
             "On the iPhone open Settings > your name > iCloud and check two things:\n"
             "  Advanced Data Protection is OFF\n"
@@ -192,8 +197,39 @@ def main() -> None:
         print("\nNothing to do. To send everything to the cloud again:  .venv/bin/python tools/setup.py live")
 
 
+def open_window() -> int:
+    """There is no keyboard here to answer with, so start the same thing in a Terminal window."""
+    command = shlex.join([sys.executable, "-u", str(config.ROOT / "tools" / "setup.py"), *sys.argv[1:]])
+    launcher = pathlib.Path(tempfile.mkdtemp(prefix="sikkim-")) / "setup.command"
+    launcher.write_text("#!/bin/bash\n"
+                        f"cd {shlex.quote(str(config.ROOT))} || exit 1\n"
+                        "clear\n"
+                        f"{command} 2>&1 | tee .setup.log\n"          # typed answers are never part of this
+                        'echo "[ended ${PIPESTATUS[0]}]" >> .setup.log\n')
+    launcher.chmod(0o700)
+    print("Setup has to ask you a few things, and there is no keyboard where you ran it.")
+    if sys.platform == "darwin" and subprocess.run(["open", str(launcher)]).returncode == 0:
+        print("A Terminal window has opened with it: answer the questions there.")
+        return 0
+    print(f"Open a Terminal window and run:\n  {command}")
+    return 1
+
+
+def where(error: BaseException) -> str:
+    """The lines of this app the error passed through, then the line it came from."""
+    frames = traceback.extract_tb(error.__traceback__)
+    ours = [f for f in frames if str(config.ROOT) in f.filename and ".venv" not in f.filename]
+    return " > ".join(f"{pathlib.Path(f.filename).name}:{f.lineno}" for f in [*ours, *frames[-1:]])
+
+
 if __name__ == "__main__":
+    if not sys.stdin.isatty():
+        sys.exit(open_window())
     try:
         main()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         print("\nStopped. Run it again to carry on from the unfinished step.")
+    except Exception as error:          # never the raw error: a failed request's message holds the token it carried
+        print(f"\nStopped on an error ({where(error)}): {type(error).__name__}: {vault.clean(error)}")
+        print("Finished steps are saved. Run it again to carry on from the unfinished one.")
+        sys.exit(1)

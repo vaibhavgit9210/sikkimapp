@@ -4,6 +4,7 @@
 .session/
 .web-key
 .dev.vars
+.setup.log
 
 # local working files
 .venv/
