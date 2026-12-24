@@ -10,6 +10,7 @@ const HELP = [
   "What I understand:",
   "/make  build a video from today's clips so far",
   "/make yesterday  (or a trip day number like /make 3, or a date like /make 2026-12-27)",
+  "/make latest  the most recent day that has any footage",
   "/status  what the cloud job is doing",
   "/shape auto | vertical | wide  the shape of the videos",
   "A 6-digit number on its own is passed to Apple as a sign-in code.",
@@ -86,7 +87,7 @@ async function status(env) {
   return note ? `${line}\n${note}` : line;
 }
 
-const DAY = /^(today|yesterday|\d{1,2}|\d{4}-\d{2}-\d{2})$/;
+const DAY = /^(today|yesterday|latest|\d{1,2}|\d{4}-\d{2}-\d{2})$/;
 
 async function command(text, env) {
   const digits = text.replace(/\s/g, "");
@@ -99,9 +100,9 @@ async function command(text, env) {
   switch (word.toLowerCase()) {
     case "/make": {
       const day = arg || "today";
-      if (!DAY.test(day)) return "Say /make, /make yesterday, /make 3 (trip day) or /make 2026-12-27.";
+      if (!DAY.test(day)) return "Say /make, /make yesterday, /make latest, /make 3 (trip day) or /make 2026-12-27.";
       return (await dispatch(env, "make", day))
-        ? `Starting on ${day}. I will message you as it goes; a video usually takes 15 to 30 minutes.`
+        ? `Starting on ${day === "latest" ? "your most recent footage" : day}. I will message you as it goes; a video usually takes 10 to 30 minutes.`
         : "GitHub refused to start the job. Try /status in a minute.";
     }
     case "/status":

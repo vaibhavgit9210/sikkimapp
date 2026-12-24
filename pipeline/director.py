@@ -100,11 +100,49 @@ def _processing(seconds: float) -> dict:
     return out
 
 
-def ask_gemini(key: str, reel_path, seconds: float, prompt: str, say=print) -> dict | None:
-    """Upload the reel, ask each model in turn, return the parsed plan (or None)."""
+def _reply_text(reply) -> str:
+    """The words of an answer, whether it came whole or as a stream of pieces."""
+    if hasattr(reply, "output_text"):
+        return reply.output_text or ""
+    parts = []
+    for event in reply:
+        delta = getattr(event, "delta", None)
+        if getattr(delta, "text", None) and getattr(delta, "type", "text") == "text":
+            parts.append(delta.text)
+    return "".join(parts)
+
+
+# The same question asked in plainer and plainer ways. A request the service turns down as
+# badly formed is retried the next way down, so one unsupported option cannot cost the AI edit.
+WAYS = [
+    {"stream": True, "processing": True, "schema": True},
+    {"stream": False, "processing": True, "schema": True},
+    {"stream": False, "processing": False, "schema": True},
+    {"stream": False, "processing": False, "schema": False},
+]
+
+
+def _ask(client, model: str, video: dict, seconds: float, prompt: str, way: dict) -> dict:
+    part = dict(video, processing=_processing(seconds)) if way["processing"] else video
+    request = {"model": model, "input": [part, {"type": "text", "text": prompt}], "timeout": 900}
+    if way["schema"]:
+        request["response_format"] = {"type": "text", "mime_type": "application/json", "schema": PLAN}
+    else:
+        request["input"][1]["text"] += ("\n\nReply with one JSON object and nothing else, in exactly this shape:\n"
+                                        + json.dumps(PLAN, separators=(",", ":")))
+    text = _reply_text(client.interactions.create(stream=True, **request) if way["stream"]
+                       else client.interactions.create(**request))
+    plan = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    if not (plan["vlog"]["shots"] or plan["cinematic"]["shots"]):
+        raise ValueError("the plan has no shots")
+    return plan
+
+
+def ask_gemini(key: str, reel_path, seconds: float, prompt: str, say=print) -> tuple[dict | None, str]:
+    """Upload the reel and ask each model in turn. Returns the plan, or None and a few words on why not."""
     from google import genai
     client = genai.Client(api_key=key)
-    uploaded = None
+    uploaded, why = None, "no answer"
     try:
         uploaded = client.files.upload(file=str(reel_path))
         waited = 0
@@ -114,30 +152,28 @@ def ask_gemini(key: str, reel_path, seconds: float, prompt: str, say=print) -> d
             time.sleep(4)
             waited += 4
             uploaded = client.files.get(name=uploaded.name)
-        video = {"type": "video", "uri": uploaded.uri, "mime_type": uploaded.mime_type, "processing": _processing(seconds)}
+        video = {"type": "video", "uri": uploaded.uri, "mime_type": uploaded.mime_type}
         for model in MODELS:
-            for attempt in range(2):
+            for number, way in enumerate(WAYS, 1):
                 try:
-                    stream = client.interactions.create(
-                        model=model, input=[video, {"type": "text", "text": prompt}], stream=True,
-                        response_format={"type": "text", "mime_type": "application/json", "schema": PLAN})
-                    text = ""
-                    for event in stream:
-                        delta = getattr(event, "delta", None)
-                        if getattr(event, "event_type", "") == "step.delta" and getattr(delta, "text", None):
-                            text += delta.text
-                    plan = json.loads(text)
-                    if plan["vlog"]["shots"] or plan["cinematic"]["shots"]:
-                        return plan
-                    raise ValueError("empty plan")
-                except Exception as error:      # limits, outages, a bad reply: wait once, then try the next model
-                    say(f"[director] {model} attempt {attempt + 1}: {type(error).__name__}: {vault.clean(error)[:200]}")
-                    if attempt == 0:
-                        time.sleep(45)
-        return None
+                    plan = _ask(client, model, video, seconds, prompt, way)
+                    say(f"[director] {model} answered (way {number})")
+                    return plan, ""
+                except Exception as error:
+                    status = getattr(error, "status_code", None) or getattr(error, "code", None)
+                    why = f"{model}: {type(error).__name__}" + (f" {status}" if isinstance(status, int) else "")
+                    say(f"[director] {model} way {number}: {type(error).__name__}: {vault.clean(error)[:300]}")
+                    if status in (401, 403):
+                        return None, why            # the key itself is refused: no model will answer
+                    if status == 404:
+                        break                       # no such model: try the next
+                    if status == 429 or (isinstance(status, int) and status >= 500):
+                        time.sleep(40)              # busy or over the free limit: move on to the next model
+                        break
+        return None, why
     except Exception as error:
-        say(f"[director] {type(error).__name__}: {vault.clean(error)[:200]}")
-        return None
+        say(f"[director] {type(error).__name__}: {vault.clean(error)[:300]}")
+        return None, type(error).__name__
     finally:
         if uploaded is not None:
             try:

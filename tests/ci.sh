@@ -1,6 +1,6 @@
 #!/bin/bash
 # What the test workflow runs on GitHub's Linux machines, the same kind the nightly job uses:
-#   bash tests/ci.sh clips | render | day
+#   bash tests/ci.sh logic | clips | render | day
 # The outcome of each stage is also written as an annotation, which can be read without signing in.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -25,6 +25,9 @@ print('zscale (HDR clips):', media.has_filter('zscale'), '| processors:', os.cpu
     } > "$log" 2>&1
     bash tests/make_clips.sh "$tmp/clips" >> "$log" 2>&1
     status=$? ;;
+  logic)
+    { python tests/test_main.py && python tests/test_setup.py; } 2>&1 | grep -E "^(ok|BAD|PROBLEMS)" > "$log"
+    status=${PIPESTATUS[0]} ;;
   render|day)
     python "tests/test_$1.py" "$tmp/clips" "$tmp/$1" > "$log" 2>&1
     status=$? ;;

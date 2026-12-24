@@ -8,10 +8,14 @@ shown or printed back. Everything is saved sealed in this folder (never committe
 Run it again any time: finished steps are skipped. To redo one, name it:
 
     .venv/bin/python tools/setup.py apple        (or telegram, gemini, github)
+
+When the four are in, it puts everything live and starts a first video in the cloud.
 """
 import base64
+import datetime as dt
 import getpass
 import pathlib
+import subprocess
 import sys
 import time
 
@@ -148,19 +152,44 @@ STEPS = {"apple": (step_apple, "apple_password"), "telegram": (step_telegram, "t
          "gemini": (step_gemini, "gemini_key"), "github": (step_github, "gh_token")}
 
 
+def go_live(secrets: dict) -> None:
+    """Hand the worker its secrets, point Telegram at it, and make a first video in the cloud as proof."""
+    heading("Going live")
+    if subprocess.run(["bash", str(config.ROOT / "tools" / "deploy.sh")]).returncode:
+        raise SystemExit("\nThat step failed (see above). When it is fixed, run:  .venv/bin/python tools/setup.py live")
+    started = requests.post(
+        f"https://api.github.com/repos/{config.REPO}/actions/workflows/{config.WORKFLOW}/dispatches", timeout=30,
+        headers={"Authorization": f"Bearer {secrets['gh_token']}", "Accept": "application/vnd.github+json"},
+        json={"ref": "main", "inputs": {"mode": "make", "day": "latest"}}).status_code == 204
+    heading("Done. It is live.")
+    print("  Telegram: the bot has sent you the link to your web button page.")
+    if started:
+        print("  A first video is being made in the cloud right now, from your most recent photos and clips.")
+        print("  It takes 10 to 30 minutes and the bot will message you as it goes. It proves the cloud")
+        print("  can sign in to your iCloud. If Apple asks for a code, the bot will ask you for it.")
+    else:
+        print("  The first cloud run did not start. In Telegram send the bot:  /make latest")
+    print(f"  From {config.TRIP_START + dt.timedelta(days=1):%-d %b}, each night at 12 the day's video is made on its own.")
+
+
 def main() -> None:
-    unknown = redo - set(STEPS)
+    unknown = redo - set(STEPS) - {"live"}
     if unknown:
-        raise SystemExit(f"Unknown step: {', '.join(unknown)}. Steps are: {', '.join(STEPS)}")
+        raise SystemExit(f"Unknown step: {', '.join(unknown)}. Steps are: {', '.join(STEPS)}, live")
     vault.ensure_key()
     secrets = vault.load() if vault.VAULT_FILE.exists() else {}
+    changed = False
     for name, (step, done_when) in STEPS.items():
         if name in redo or done_when not in secrets:
             step(secrets)
             vault.save(secrets)
+            changed = True
         else:
             print(f"\n{name}: already done")
-    heading("All four are in. You can close this tab; the rest is automatic.")
+    if changed or "live" in redo:
+        go_live(secrets)
+    else:
+        print("\nNothing to do. To send everything to the cloud again:  .venv/bin/python tools/setup.py live")
 
 
 if __name__ == "__main__":

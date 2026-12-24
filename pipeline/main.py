@@ -1,7 +1,7 @@
 """Run one pass: find the days that need a video, make them, deliver them.
 
     python -m pipeline.main --mode nightly
-    python -m pipeline.main --mode make --day today      (or yesterday, a trip day number, a date)
+    python -m pipeline.main --mode make --day today      (or yesterday, latest, a trip day number, a date)
 
 --dry stops after the edit is planned and prints the scripts (nothing rendered or sent to iCloud).
 """
@@ -36,6 +36,10 @@ def note(text: str) -> None:
 
 def log_error(error: BaseException) -> None:
     print(vault.clean("".join(traceback.format_exception(error))))
+
+
+def today_here() -> dt.date:
+    return dt.datetime.now(config.TZ).date()
 
 
 def parse_day(word: str, today: dt.date) -> dt.date:
@@ -244,8 +248,8 @@ class Day:
         note(f"{self.label}: planning the edit")
         reel_path, rows = reel.build(rows, self.work / "reel", vertical)
         used = self.state["music"]
-        plan = director.ask_gemini(self.secrets["gemini_key"], reel_path, rows[-1]["end"],
-                                   director.brief(rows, CATALOG, used, self.day, vertical)) if self.secrets.get("gemini_key") else None
+        plan, why = director.ask_gemini(self.secrets["gemini_key"], reel_path, rows[-1]["end"],
+                                        director.brief(rows, CATALOG, used, self.day, vertical)) if self.secrets.get("gemini_key") else (None, "no key")
         by_ai = plan is not None
         resolved = director.resolve(plan or director.plain_plan(rows, self.day), rows, CATALOG, used, self.day)
         scripts = director.script_text(resolved, self.day)
@@ -253,7 +257,7 @@ class Day:
             print("\n\n".join(scripts))
             return True
         if not by_ai:
-            bot.say("The AI editor was not available just now, so this one is a plain edit: the steadiest moments in order.")
+            bot.say(f"The AI editor was not available just now ({why}), so this one is a plain edit: the steadiest moments in order.")
 
         self.originals(resolved)
         version = self.state["days"].get(self.day.isoformat(), {}).get("made", 0) + 1
@@ -318,7 +322,7 @@ def main() -> int:
     args.add_argument("--dry", action="store_true")
     args = args.parse_args()
 
-    today = dt.datetime.now(config.TZ).date()
+    today = today_here()
     if args.mode == "nightly" and today <= config.TRIP_START:
         print("The trip has not produced a finished day yet.")
         return 0
@@ -342,10 +346,16 @@ def main() -> int:
             bot.say("I could not sign in to iCloud without a code, so nothing was made this time. Send /make when you can also send the code.")
             return 1
         state = json.loads(vault.store_get("state") or b'{"days": {}, "music": []}')
-        target = parse_day(args.day, today) if args.mode == "make" else None
-        since = day_start(target if target else config.TRIP_START)
+        latest = args.mode == "make" and args.day.strip().lower() == "latest"
+        target = parse_day(args.day, today) if args.mode == "make" and not latest else None
+        since = day_start(target or (today - dt.timedelta(days=30) if latest else config.TRIP_START))
         shots = icloud.shots_since(api, since.astimezone(dt.timezone.utc))
-        days = [target] if target else days_to_make(shots, state, today)
+        if latest:                              # the most recent day that has any footage
+            days = [max(s.day for s in shots)] if shots else []
+            if not shots:
+                bot.say("No camera photos or videos have reached iCloud in the last 30 days.")
+        else:
+            days = [target] if target else days_to_make(shots, state, today)
         print(f"{len(shots)} camera items found; {len(days)} day(s) to make")
         for day in days:
             try:
