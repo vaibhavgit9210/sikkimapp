@@ -1,0 +1,16 @@
+# secrets and sign-in state: never commit
+.sikkim-key
+.vault.enc
+.session/
+.web-key
+.dev.vars
+
+# local working files
+.venv/
+__pycache__/
+*.pyc
+work/
+out/
+node_modules/
+.wrangler/
+.DS_Store

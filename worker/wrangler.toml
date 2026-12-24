@@ -1,0 +1,13 @@
+name = "sikkimapp"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+kv_namespaces = [{ binding = "STORE", id = "a31c4a57a5044ece8cb9edee1922ed3a" }]
+
+# 00:00 and 06:30 India time. The second pass picks up clips that uploaded overnight.
+[triggers]
+crons = ["30 18 * * *", "0 1 * * *"]
+
+# Secrets (set by tools/deploy.sh, never in this file):
+# TG_TOKEN, TG_SECRET, TG_CHAT, GH_TOKEN, STORE_KEY, WEB_KEY

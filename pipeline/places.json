@@ -1,0 +1,302 @@
+[
+ {
+  "name": "MG Marg, Gangtok",
+  "lat": 27.32897,
+  "lon": 88.61235,
+  "km": 0.5
+ },
+ {
+  "name": "Tsomgo Lake",
+  "lat": 27.37453,
+  "lon": 88.76198,
+  "km": 2.0
+ },
+ {
+  "name": "Nathu La",
+  "lat": 27.38683,
+  "lon": 88.8309,
+  "km": 2.0
+ },
+ {
+  "name": "Rumtek Monastery",
+  "lat": 27.28876,
+  "lon": 88.56142,
+  "km": 1.0
+ },
+ {
+  "name": "Ganesh Tok",
+  "lat": 27.34161,
+  "lon": 88.62134,
+  "km": 0.5
+ },
+ {
+  "name": "Hanuman Tok",
+  "lat": 27.34797,
+  "lon": 88.62872,
+  "km": 0.6
+ },
+ {
+  "name": "Banjhakri Falls",
+  "lat": 27.35079,
+  "lon": 88.60365,
+  "km": 0.7
+ },
+ {
+  "name": "Enchey Monastery",
+  "lat": 27.33591,
+  "lon": 88.61912,
+  "km": 0.4
+ },
+ {
+  "name": "Do Drul Chorten",
+  "lat": 27.31292,
+  "lon": 88.60481,
+  "km": 0.35
+ },
+ {
+  "name": "Namgyal Institute of Tibetology",
+  "lat": 27.31574,
+  "lon": 88.60483,
+  "km": 0.3
+ },
+ {
+  "name": "Bakthang Waterfall",
+  "lat": 27.35796,
+  "lon": 88.62359,
+  "km": 0.5
+ },
+ {
+  "name": "Gangtok",
+  "lat": 27.32905,
+  "lon": 88.61227,
+  "km": 5.0
+ },
+ {
+  "name": "Lachung",
+  "lat": 27.68971,
+  "lon": 88.74259,
+  "km": 3.0
+ },
+ {
+  "name": "Yumthang Valley",
+  "lat": 27.80426,
+  "lon": 88.70332,
+  "km": 5.0
+ },
+ {
+  "name": "Zero Point",
+  "lat": 27.91274,
+  "lon": 88.71247,
+  "km": 3.0
+ },
+ {
+  "name": "Lachen",
+  "lat": 27.73061,
+  "lon": 88.5495,
+  "km": 3.0
+ },
+ {
+  "name": "Thangu",
+  "lat": 27.8925,
+  "lon": 88.53596,
+  "km": 3.0
+ },
+ {
+  "name": "Chungthang",
+  "lat": 27.60424,
+  "lon": 88.64652,
+  "km": 2.5
+ },
+ {
+  "name": "Samdruptse",
+  "lat": 27.18184,
+  "lon": 88.38331,
+  "km": 0.8
+ },
+ {
+  "name": "Buddha Park, Ravangla",
+  "lat": 27.31167,
+  "lon": 88.36357,
+  "km": 0.8
+ },
+ {
+  "name": "Ravangla",
+  "lat": 27.30513,
+  "lon": 88.36447,
+  "km": 3.0
+ },
+ {
+  "name": "Pelling",
+  "lat": 27.30037,
+  "lon": 88.23565,
+  "km": 3.0
+ },
+ {
+  "name": "Rabdentse Ruins",
+  "lat": 27.302,
+  "lon": 88.25634,
+  "km": 0.7
+ },
+ {
+  "name": "Khecheopalri Lake",
+  "lat": 27.34992,
+  "lon": 88.18833,
+  "km": 1.2
+ },
+ {
+  "name": "Yuksom",
+  "lat": 27.36924,
+  "lon": 88.21848,
+  "km": 2.5
+ },
+ {
+  "name": "Nathang Valley",
+  "lat": 27.29897,
+  "lon": 88.81776,
+  "km": 3.0
+ },
+ {
+  "name": "Kupup",
+  "lat": 27.35065,
+  "lon": 88.83967,
+  "km": 2.5
+ },
+ {
+  "name": "Aritar",
+  "lat": 27.1867,
+  "lon": 88.67662,
+  "km": 2.5
+ },
+ {
+  "name": "Rangpo",
+  "lat": 27.17444,
+  "lon": 88.53034,
+  "km": 2.5
+ },
+ {
+  "name": "Singtam",
+  "lat": 27.232,
+  "lon": 88.49708,
+  "km": 2.5
+ },
+ {
+  "name": "Ranipool",
+  "lat": 27.29416,
+  "lon": 88.58963,
+  "km": 1.5
+ },
+ {
+  "name": "Pakyong Airport",
+  "lat": 27.23291,
+  "lon": 88.58868,
+  "km": 2.0
+ },
+ {
+  "name": "Bagdogra Airport",
+  "lat": 26.68177,
+  "lon": 88.33006,
+  "km": 2.5
+ },
+ {
+  "name": "New Jalpaiguri Station",
+  "lat": 26.68286,
+  "lon": 88.44248,
+  "km": 1.5
+ },
+ {
+  "name": "Siliguri",
+  "lat": 26.71641,
+  "lon": 88.43099,
+  "km": 7.0
+ },
+ {
+  "name": "Teesta Bazaar",
+  "lat": 27.06603,
+  "lon": 88.42436,
+  "km": 2.0
+ },
+ {
+  "name": "Kalimpong",
+  "lat": 27.07029,
+  "lon": 88.47237,
+  "km": 4.0
+ },
+ {
+  "name": "Darjeeling",
+  "lat": 27.03776,
+  "lon": 88.26318,
+  "km": 4.0
+ },
+ {
+  "name": "Tiger Hill",
+  "lat": 26.9949,
+  "lon": 88.28533,
+  "km": 1.0
+ },
+ {
+  "name": "Batasia Loop",
+  "lat": 27.01668,
+  "lon": 88.2471,
+  "km": 0.5
+ },
+ {
+  "name": "Mirik Lake",
+  "lat": 26.88994,
+  "lon": 88.18262,
+  "km": 1.5
+ },
+ {
+  "name": "Gurudongmar Lake",
+  "lat": 28.02709,
+  "lon": 88.71069,
+  "km": 3.0
+ },
+ {
+  "name": "Zuluk",
+  "lat": 27.25257,
+  "lon": 88.77726,
+  "km": 3.0
+ },
+ {
+  "name": "Mangan",
+  "lat": 27.50115,
+  "lon": 88.53553,
+  "km": 3.0
+ },
+ {
+  "name": "Namchi",
+  "lat": 27.16613,
+  "lon": 88.3652,
+  "km": 3.0
+ },
+ {
+  "name": "Char Dham, Namchi",
+  "lat": 27.15224,
+  "lon": 88.34245,
+  "km": 0.8
+ },
+ {
+  "name": "Pemayangtse Monastery",
+  "lat": 27.29906,
+  "lon": 88.24987,
+  "km": 0.6
+ },
+ {
+  "name": "Tashi View Point",
+  "lat": 27.37067,
+  "lon": 88.61595,
+  "km": 0.5
+ },
+ {
+  "name": "Temi Tea Garden",
+  "lat": 27.24003,
+  "lon": 88.42449,
+  "km": 2.0
+ },
+ {
+  "name": "Coronation Bridge",
+  "lat": 26.90289,
+  "lon": 88.47333,
+  "km": 1.2
+ }
+]

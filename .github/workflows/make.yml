@@ -1,0 +1,45 @@
+name: make
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "nightly = finished trip days that still need a video; make = one day, now"
+        default: nightly
+      day:
+        description: "for make: today, yesterday, a trip day number, or a date like 2026-12-27"
+        default: ""
+  schedule:
+    # 02:30 India time. The worker starts the real midnight run on the dot; this is only
+    # a backup in case that call never arrived. It does nothing if the day is already made.
+    - cron: "0 21 * * *"
+
+# One run at a time: two would fight over the same iCloud session.
+concurrency:
+  group: make
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  make:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - name: Install Python packages
+        run: pip install -q -r requirements.txt
+      - name: Make the videos
+        env:
+          SIKKIM_KEY: ${{ secrets.SIKKIM_KEY }}
+          MODE: ${{ inputs.mode || 'nightly' }}
+          DAY: ${{ inputs.day }}
+          PYTHONUNBUFFERED: "1"
+        run: python -m pipeline.main --mode "$MODE" --day "$DAY"
