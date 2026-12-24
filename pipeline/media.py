@@ -39,6 +39,13 @@ BOX = ["sudo", "-n", "unshare", "--net", "--pid", "--fork", "--kill-child", "--m
        "mount -t tmpfs -o mode=755 none /run && exec setpriv --reuid=" + NOBODY + " --regid=" + NOBODY +
        ' --clear-groups --no-new-privs -- env -i PATH=/usr/bin:/bin HOME=/nonexistent LANG=C.UTF-8 "$@"', "box"]
 box_note = ""       # why the box could not be used, when it could not
+# Two proofs that nothing can leave the box, either of which is enough. It has no network device but its own
+# loopback: this is what GitHub's machine shows. Or it has not one route out, for either kind of address: this
+# would still hold on a machine whose kernel adds an unused tunnel device to every new network. No box means
+# no video, so a wrong no here would cost every night; and a change here is proven only by the test run on
+# GitHub (this Mac has no box).
+ONLY_LO = 'test "$(grep -c : /proc/net/dev)" = 1'
+NO_ROUTE = 'test "$(wc -l < /proc/net/route)" -le 1 && ! grep -qv " lo$" /proc/net/ipv6_route'
 
 
 def _boxed_ok() -> bool:
@@ -46,11 +53,8 @@ def _boxed_ok() -> bool:
     global box_note
     private = pathlib.Path(tempfile.mkdtemp(prefix="sikkim-probe-"))        # only this user can enter: stands for the secrets
     (private / "secret").write_text("x")
-    # No way out is checked as "not one route, for either kind of address", not as "no device but lo": a machine
-    # whose kernel adds an unused tunnel device to every new network would fail that for no reason, and since
-    # no box means no video, a wrong no here would cost every night.
     checks = (f'test "$(id -u)" = {NOBODY} && ! cat "$1" 2>/dev/null '
-              '&& test "$(wc -l < /proc/net/route)" = 1 && ! grep -qv " lo$" /proc/net/ipv6_route 2>/dev/null '
+              f"&& {{ {ONLY_LO} || {{ {NO_ROUTE}; }}; }} 2>/dev/null "
               "&& ! ls /run/* >/dev/null 2>&1 && ! sudo -n true 2>/dev/null && ffmpeg -version >/dev/null")
     try:
         for attempt in range(2):        # a second try, so that one slow start of the machine is not taken for a refusal

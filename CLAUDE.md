@@ -129,8 +129,11 @@ copies back into his Photos library (album "Sikkim Vlogs"). Built 24 Dec 2026 fo
   (music) is copied into the room. `tests/test_box.py` proves the box on GitHub's machine; on this Mac there is
   no box. **If the cloud machine refuses the box, the job makes nothing** (no iCloud sign-in either), says so
   once a day, notes why (`tools.peek`) and ends as failed; the days wait in iCloud and are made when it works again.
-  Because of that rule the probe must not say no without cause: it checks "no route out" (`/proc/net/route`,
-  `/proc/net/ipv6_route`), not "no device but lo", which an unused tunnel device would fail.
+  Because of that rule the probe must not say no without cause, so it takes either of two proofs that nothing
+  can leave: `media.ONLY_LO` (no device but loopback, which is what GitHub's machine shows) or `media.NO_ROUTE`
+  (not one route out, which would still hold if a kernel added an unused tunnel device to every new network).
+  **A change to the probe is proven only by the `test` run on GitHub.** On 25 Dec a route-only check written on
+  this Mac failed there, and with it the job would have made nothing.
   The key is also popped out of the environment at first read, and photos are opened as JPEG only.
 - The job never overwrites the saved iCloud session with one from a sign-in that did not work, and asks twice
   before believing a refusal (`main.open_icloud`). `tests/test_signin.py` runs the real library against a

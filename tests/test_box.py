@@ -47,12 +47,17 @@ if not on_cloud:
     check("no box on this machine (it exists only on the cloud machine), and nothing pretends otherwise", not media.boxed())
 else:
     check("the box is set up on this machine" + (f" [{media.box_note}]" if media.box_note else ""), media.boxed())
+if on_cloud and media.boxed():      # without the box the rest would only try this machine itself
     private = work / "session"
     private.mkdir(mode=0o700)
     (private / "cookies").write_text("stands for the iCloud sign-in")
     check("inside the box: it is the user that owns nothing", media.run(["id", "-u"]).stdout.strip() == b"65534")
     check("inside the box: the private folder cannot be read", fails("cat", private / "cookies") and fails("ls", private))
     check("inside the box: no network", fails("curl", "-s", "-m", "5", "https://example.com") and fails("getent", "hosts", "example.com"))
+    seen = media.run(["sh", "-c", 'echo "$(grep -c : /proc/net/dev) device(s), $(wc -l < /proc/net/route) line(s) of routes, '
+                                  '$(grep -vc " lo$" /proc/net/ipv6_route) IPv6 route(s) not through its own loopback"; true']).stdout.decode().strip()
+    check(f"inside the box: the first proof of that holds, no device but its own loopback [{seen}]", not fails("sh", "-c", media.ONLY_LO))
+    check("inside the box: and the second, not one route out, which alone would be enough", not fails("sh", "-c", media.NO_ROUTE))
     check("inside the box: no way to become anyone else", fails("sudo", "-n", "true"))
     check("inside the box: nothing can be written into the work folders", fails("sh", "-c", f"echo x > {work}/planted") and not (work / "planted").exists())
     check("inside the box: other programs are out of sight", int(media.run(["sh", "-c", "ls -d /proc/[0-9]* | wc -l"]).stdout) <= 4)
