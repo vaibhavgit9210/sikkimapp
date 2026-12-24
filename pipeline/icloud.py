@@ -128,11 +128,17 @@ def fetch(api, shot: Shot, version: str, dest: pathlib.Path) -> pathlib.Path | N
     return dest
 
 
-def save_to_photos(api, path: pathlib.Path, album: str = config.PHOTOS_ALBUM):
-    """Put a finished video into the Photos library, inside the trip album."""
-    if api.photos.albums.find(album) is None:
-        api.photos.create_album(album)
-    return api.photos.upload(str(path), album=album)
+def save_to_photos(api, path: pathlib.Path, album: str = config.PHOTOS_ALBUM) -> str | None:
+    """Put a finished video into the Photos library and then into the trip album.
+    Returns "album" or "library" for where it is confirmed to be, None if iCloud did not confirm it."""
+    asset = api.photos.upload(str(path))
+    if asset is None:
+        return None
+    try:
+        target = api.photos.albums.find(album) or api.photos.create_album(album)
+        return "album" if target is not None and target.add_photo(asset) else "library"
+    except Exception:
+        return "library"
 
 
 def save_to_drive(api, path: pathlib.Path, folder: str = config.DRIVE_FOLDER) -> None:

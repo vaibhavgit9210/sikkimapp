@@ -228,7 +228,8 @@ class Day:
                 seen = place
         music = edit["music"]
         return {"style": style, "kicker": kicker(self.day), "title": resolved["title"], "shots": edit["shots"],
-                "music": music, "credit": director.credit_line(music) if music and music["license"] != "CC0-1.0" else None}
+                "music": music, "credit": director.credit_line(music) if music and music["license"] != "CC0-1.0" else None,
+                "when": dt.datetime.combine(self.day, dt.time(23, 58 if style == "vlog" else 59), config.TZ)}
 
     def run(self) -> bool:
         bot, n_clips = self.bot, sum(s.kind == "video" for s in self.shots)
@@ -280,28 +281,33 @@ class Day:
             sent.append(style)
             if edit["music"]:
                 used.append(edit["music"]["id"])
+            where = None
             try:
-                icloud.save_to_photos(self.api, done["master"])
-                kept.append("Photos")
+                where = icloud.save_to_photos(self.api, done["master"])
             except Exception as error:
                 print(f"[photos] {type(error).__name__}: {vault.clean(error)}")
+            if where is None:                   # Photos did not confirm it: iCloud Drive takes any file
                 try:
                     icloud.save_to_drive(self.api, done["master"])
-                    kept.append("iCloud Drive")
-                except Exception as error2:
-                    print(f"[drive] {type(error2).__name__}: {vault.clean(error2)}")
+                    where = "drive"
+                except Exception as error:
+                    print(f"[drive] {type(error).__name__}: {vault.clean(error)}")
+            kept.append(where)
             shutil.rmtree(self.work / style, ignore_errors=True)
         if not sent:
             bot.say(f"{self.label}: there was not enough usable footage for a video.")
             return False
         for message in scripts:
             bot.say(message)
-        if len(kept) == len(sent):
-            where = ("your Photos library, album " + config.PHOTOS_ALBUM) if set(kept) == {"Photos"} else \
-                    ("iCloud Drive, folder " + config.DRIVE_FOLDER) if set(kept) == {"iCloud Drive"} else "Photos and iCloud Drive"
-            bot.say(f"{self.label} is done. Full-quality copies are in {where}; the ones above are small copies for quick viewing.")
+        places_kept = set(kept)
+        if None in places_kept:
+            bot.say(f"{self.label} is done. A full-quality copy could not be saved to iCloud this time; the small copies above are what there is for now.")
         else:
-            bot.say(f"{self.label} is done. The full-quality copies could not be saved to iCloud this time; the small copies above are all there is for now.")
+            where = (f"your Photos library, album {config.PHOTOS_ALBUM}" if places_kept == {"album"} else
+                     "your Photos library (look under Recents)" if places_kept <= {"album", "library"} else
+                     f"iCloud Drive, folder {config.DRIVE_FOLDER} (Files app)" if places_kept == {"drive"} else
+                     "your Photos library and iCloud Drive")
+            bot.say(f"{self.label} is done. Full-quality copies are in {where}; the ones above are small copies for quick viewing.")
         self.state["days"][self.day.isoformat()] = {
             "ids": sorted(s.id for s in self.shots), "made": version, "title": resolved["title"]}
         return True

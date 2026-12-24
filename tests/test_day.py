@@ -46,7 +46,7 @@ class FakeBot:
 saved, notes, cuts = [], [], []
 real_render = render.render
 icloud.fetch = fake_fetch
-icloud.save_to_photos = lambda api, path, album=None: saved.append((path.name, media.probe(path)))
+icloud.save_to_photos = lambda api, path, album=None: (saved.append((path.name, media.probe(path), path.stat().st_mtime)), "album")[1]
 render.render = lambda cut, *a, **k: (cuts.append(cut), real_render(cut, *a, **k))[1]
 main.note = notes.append
 vault.store_get = lambda name, sealed=True: None       # no shape setting stored
@@ -59,7 +59,7 @@ for line in bot.said:
     print("SAY |", line.replace("\n", "\n    | "))
 for v in bot.videos:
     print("VIDEO |", v)
-print("saved to photos:", [(n, f"{i['width']}x{i['height']}", round(i["duration"], 1)) for n, i in saved])
+print("saved to photos:", [(n, f"{i['width']}x{i['height']}", round(i["duration"], 1), f"{dt.datetime.fromtimestamp(m, config.TZ):%d %b %H:%M}") for n, i, m in saved])
 print("state:", json.dumps(state)[:200])
 used = [s for cut in cuts for s in cut["shots"]]
 subs = sorted({s["sub"] for s in used if s.get("sub")})
@@ -71,7 +71,9 @@ problems = []
 if not ok: problems.append("run failed")
 if len(bot.videos) != 2 or len(saved) != 2: problems.append("expected two videos sent and two saved")
 if any(size >= config.TELEGRAM_MAX_BYTES for *_, size in bot.videos): problems.append("small copy too big")
-if any(abs(i["duration"] - v[4]) > 0.2 for (_, i), v in zip(saved, bot.videos)): problems.append("video length differs from the plan")
+if any(abs(i["duration"] - v[4]) > 0.2 for (_, i, _), v in zip(saved, bot.videos)): problems.append("video length differs from the plan")
+if any(dt.datetime.fromtimestamp(m, config.TZ).date() != day for *_, m in saved): problems.append("the saved video is not dated to its own day")
+if not any("album Sikkim Vlogs" in s for s in bot.said): problems.append("the closing message does not say where the full copies are")
 if day.isoformat() not in state["days"] or len(state["music"]) != 2: problems.append("state not recorded")
 if not any("Rumtek Monastery" in s for s in subs): problems.append("the file's own location tag was not used")
 if not any("Tsomgo Lake" in s or "MG Marg" in s for s in subs): problems.append("no place line from the iCloud location")

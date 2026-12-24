@@ -7,8 +7,11 @@ then the pieces are joined and the music is mixed in. A cut looks like:
      "shots": [{"kind": "video", "src": path, "info": probe, "a": 3.2, "dur": 4.0,
                 "sound": "voice" | "ambient" | "music", "text": "", "sub": ""},
                {"kind": "photo", "src": path, "dur": 2.8, "text": "", "sub": ""}],
-     "music": catalogue entry or None, "credit": "Music: ..." or None}
+     "music": catalogue entry or None, "credit": "Music: ..." or None,
+     "when": datetime the video should be filed under (optional)}
 """
+import datetime as dt
+import os
 import pathlib
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -190,6 +193,12 @@ def render(cut: dict, size: tuple[int, int], work: pathlib.Path, name: str) -> d
     total = sum(shot["dur"] for shot in cut["shots"])
     master = work / f"{name}.mp4"
     _mix(body, cut, total, master)
+    if cut.get("when"):                 # Photos files a video by these dates: put it with the day it shows
+        stamped = work / f"{name}-dated.mp4"
+        media.ffmpeg("-i", master, "-c", "copy", "-movflags", "+faststart", "-metadata",
+                     f"creation_time={cut['when'].astimezone(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ}", stamped)
+        stamped.replace(master)
+        os.utime(master, (cut["when"].timestamp(),) * 2)
     small = small_copy(master, work / f"{name}-small.mp4", total, size[1] > size[0])
     for piece in pieces + [body]:
         piece.unlink()
