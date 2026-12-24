@@ -11,6 +11,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import tarfile
 
 import requests
@@ -74,13 +75,28 @@ def store_delete(name: str) -> None:
 
 # --- secrets ---
 
+_hide: list[str] = []
+
+
 def load() -> dict:
     if VAULT_FILE.exists():
-        return json.loads(unseal(VAULT_FILE.read_bytes()))
-    data = store_get("vault")
-    if data is None:
-        raise SystemExit("No secrets found. Run tools/setup.py on the Mac first.")
-    return json.loads(data)
+        secrets = json.loads(unseal(VAULT_FILE.read_bytes()))
+    else:
+        data = store_get("vault")
+        if data is None:
+            raise SystemExit("No secrets found. Run tools/setup.py on the Mac first.")
+        secrets = json.loads(data)
+    _hide[:] = [str(value) for value in secrets.values() if len(str(value)) >= 6]
+    return secrets
+
+
+def clean(text) -> str:
+    """Make an error safe to print. The job's log can be public, so no links (an iCloud
+    download link works for anyone who has it) and none of the secrets."""
+    text = re.sub(r"https?://\S+|url: \S+", "<link>", str(text))
+    for value in _hide:
+        text = text.replace(value, "<hidden>")
+    return text
 
 
 def save(secrets: dict) -> None:

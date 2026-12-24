@@ -1,6 +1,7 @@
 #!/bin/bash
 # Stand-in footage for tests: clips shaped like what an iPhone records (wide, upright via a
-# rotation flag, 60 fps, slo-mo, silent 4K) and two photos, one stored sideways with an EXIF turn.
+# rotation flag, 60 fps, slo-mo, silent 4K carrying its location, HDR) and two photos, one stored
+# sideways with an EXIF turn.
 set -euo pipefail
 out="${1:?where to put the clips}"
 mkdir -p "$out"
@@ -12,10 +13,15 @@ ff -f lavfi -i "mandelbrot=s=1920x1080:r=30" -f lavfi -i "anoisesrc=c=brown:r=48
 ff -display_rotation 90 -i "$out/tmp_upright.mp4" -c copy "$out/IMG_0002.MOV" && rm "$out/tmp_upright.mp4"
 ff -f lavfi -i "smptehdbars=s=1920x1080:r=60:d=6" -f lavfi -i "sine=f=440:r=48000" -t 6 -c:v libx264 -crf 26 -preset ultrafast -pix_fmt yuv420p -c:a aac "$out/IMG_0003.MOV"
 ff -f lavfi -i "testsrc=s=1280x720:r=240:d=3" -f lavfi -i "sine=f=660:r=48000" -t 3 -c:v libx264 -crf 28 -preset ultrafast -pix_fmt yuv420p -c:a aac "$out/IMG_0004.MOV"
-ff -f lavfi -i "rgbtestsrc=s=3840x2160:r=30:d=5" -c:v libx265 -tag:v hvc1 -crf 30 -preset ultrafast -pix_fmt yuv420p "$out/IMG_0005.MOV"
+ff -f lavfi -i "rgbtestsrc=s=3840x2160:r=30:d=5" -c:v libx265 -tag:v hvc1 -crf 30 -preset ultrafast -pix_fmt yuv420p \
+   -movflags use_metadata_tags -metadata "com.apple.quicktime.location.ISO6709=+27.2888+088.5614+1550.000/" "$out/IMG_0005.MOV"
 ff -f lavfi -i "life=s=1920x1080:r=30:mold=10:ratio=0.1:death_color=#203040:life_color=#ffd080" -f lavfi -i "$voice" -t 14 -c:v libx264 -crf 26 -preset ultrafast -pix_fmt yuv420p -c:a aac "$out/IMG_0006.MOV"
+ff -f lavfi -i "testsrc2=s=1920x1080:r=30:d=4" -c:v libx265 -tag:v hvc1 -crf 28 -preset ultrafast -pix_fmt yuv420p10le \
+   -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc \
+   -x265-params "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" "$out/IMG_0009.MOV"     # HDR, as newer iPhones record
 
-"$(dirname "$0")/../.venv/bin/python" - "$out" <<'EOF'
+python="$(dirname "$0")/../.venv/bin/python"; [ -x "$python" ] || python=python3
+"$python" - "$out" <<'EOF'
 import sys, pathlib
 from PIL import Image, ImageDraw
 out = pathlib.Path(sys.argv[1])

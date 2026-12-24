@@ -5,7 +5,7 @@ so a video is always made. Either way the plan is then checked and tidied by `re
 import json
 import time
 
-from . import config, media, reel
+from . import config, media, reel, vault
 
 MODELS = ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"]   # all have a free tier; tried in order
 TOKEN_BUDGET = 200_000
@@ -26,7 +26,7 @@ PLAN = {"type": "object", "required": ["title", "story", "vlog", "cinematic"], "
     "story": {"type": "string", "description": "2-3 plain sentences on what happened this day."},
     "vlog": EDIT, "cinematic": EDIT}}
 
-BRIEF = """You are editing a personal travel video diary. The video above is a review reel: every clip and photo shot on one day of a ten-day trip to Sikkim, in the Indian Himalaya, in the order they were shot. Each item carries its number in the top-left corner: C01, C02 and so on are video clips with their own sound, P01 and so on are photos (each held for 2 seconds).
+BRIEF = """You are editing a personal travel video diary. The video above is a review reel: every clip and photo shot on {about}, in the order they were shot. Each item carries its number in the top-left corner: C01, C02 and so on are video clips with their own sound, P01 and so on are photos (each held for 2 seconds).
 
 Day: {day_line}
 Shape of the finished videos: {shape_line}
@@ -82,7 +82,8 @@ def _music_table(catalog, used) -> str:
 
 def brief(rows, catalog, used, day, vertical: bool) -> str:
     return BRIEF.format(
-        day_line=f"Day {config.day_number(day)} of the trip, {day:%A %-d %B %Y}",
+        about="one day of a ten-day trip to Sikkim, in the Indian Himalaya" if config.on_trip(day) else "one day",
+        day_line=(f"Day {config.day_number(day)} of the trip, " if config.on_trip(day) else "") + f"{day:%A %-d %B %Y}",
         shape_line="upright 9:16 (for phones)" if vertical else "wide 16:9",
         items=_table(rows), music=_music_table(catalog, used),
         vlog_lo=config.VLOG_SECONDS[0], vlog_hi=config.VLOG_SECONDS[1],
@@ -130,12 +131,12 @@ def ask_gemini(key: str, reel_path, seconds: float, prompt: str, say=print) -> d
                         return plan
                     raise ValueError("empty plan")
                 except Exception as error:      # limits, outages, a bad reply: wait once, then try the next model
-                    say(f"[director] {model} attempt {attempt + 1}: {type(error).__name__}: {str(error)[:200]}")
+                    say(f"[director] {model} attempt {attempt + 1}: {type(error).__name__}: {vault.clean(error)[:200]}")
                     if attempt == 0:
                         time.sleep(45)
         return None
     except Exception as error:
-        say(f"[director] {type(error).__name__}: {str(error)[:200]}")
+        say(f"[director] {type(error).__name__}: {vault.clean(error)[:200]}")
         return None
     finally:
         if uploaded is not None:
@@ -170,7 +171,7 @@ def plain_plan(rows, day) -> dict:
     vlog.sort(key=lambda s: s["start"])
     best = sorted(clips, key=lambda c: -c["_rank"])[:16]
     place = next((r["place"] for r in rows if r.get("place")), "")
-    return {"title": place or f"Day {config.day_number(day)}", "story": "",
+    return {"title": place or config.day_label(day), "story": "",
             "vlog": {"music": "", "caption": "", "shots": vlog},
             "cinematic": {"music": "", "caption": "", "shots": shots(best, 3.4, "music")}}
 
@@ -231,7 +232,7 @@ def _on_the_beat(shots: list[dict], beats: list[float]) -> None:
 def resolve(plan: dict, rows: list[dict], catalog: list[dict], used: list[str], day) -> dict:
     """Check every shot against the real footage and return the two edits ready to render."""
     by_id = {r["id"]: r for r in rows}
-    out = {"title": " ".join(str(plan.get("title") or "").split())[:60] or f"Day {config.day_number(day)}",
+    out = {"title": " ".join(str(plan.get("title") or "").split())[:60] or config.day_label(day),
            "story": str(plan.get("story") or "").strip()}
     for style, (shortest, longest) in (("vlog", config.VLOG_SECONDS), ("cinematic", config.CINEMATIC_SECONDS)):
         edit = plan.get(style) or {}
@@ -246,7 +247,9 @@ def resolve(plan: dict, rows: list[dict], catalog: list[dict], used: list[str], 
             sound = raw.get("sound") if raw.get("sound") in ("voice", "ambient", "music") else "music"
             if style == "cinematic" and sound == "voice":
                 sound = "ambient"
-            text = " ".join(str(raw.get("text") or "").split()[:8]) if style == "vlog" else ""
+            text = " ".join(str(raw.get("text") or "").split()) if style == "vlog" else ""
+            if len(text.split()) > 8:
+                text = ""                       # a caption cut off mid-sentence is worse than none
             shot = {"row": row, "kind": row["kind"], "sound": sound, "text": text,
                     "note": str(raw.get("note") or "").strip(), "room": 1e9}
             if row["kind"] == "photo":
@@ -302,7 +305,7 @@ def credit_line(track: dict | None) -> str | None:
 
 def script_text(resolved: dict, day) -> list[str]:
     """The written scripts, one message per edit, for reading on the phone."""
-    head = f"Day {config.day_number(day)} · {day:%a %-d %b}: {resolved['title']}"
+    head = (f"{config.day_label(day)} · " if config.on_trip(day) else "") + f"{day:%a %-d %b}: {resolved['title']}"
     messages = [head + (f"\n\n{resolved['story']}" if resolved["story"] else "")]
     for style, label in (("vlog", "VLOG SCRIPT"), ("cinematic", "CINEMATIC SCRIPT")):
         edit = resolved.get(style)

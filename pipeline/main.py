@@ -8,6 +8,8 @@
 import argparse
 import datetime as dt
 import json
+import logging
+import os
 import pathlib
 import shutil
 import sys
@@ -32,6 +34,10 @@ def note(text: str) -> None:
         pass
 
 
+def log_error(error: BaseException) -> None:
+    print(vault.clean("".join(traceback.format_exception(error))))
+
+
 def parse_day(word: str, today: dt.date) -> dt.date:
     word = (word or "today").strip().lower()
     if word == "today":
@@ -48,9 +54,7 @@ def day_start(day: dt.date) -> dt.datetime:
 
 
 def kicker(day: dt.date) -> str:
-    if config.TRIP_START <= day <= config.TRIP_END:
-        return f"{config.TRIP_NAME} · Day {config.day_number(day)}"
-    return f"{day:%-d %B %Y}"
+    return f"{config.TRIP_NAME} · {config.day_label(day)}" if config.on_trip(day) else f"{day:%-d %B %Y}"
 
 
 def open_icloud(secrets: dict, bot: Telegram, session_dir: pathlib.Path):
@@ -107,25 +111,27 @@ class Day:
     def __init__(self, day, shots, api, secrets, bot, state, work, since, dry=False):
         self.day, self.shots, self.api, self.secrets, self.bot = day, shots, api, secrets, bot
         self.state, self.work, self.since, self.dry = state, work, since, dry
-        self.label = (f"Day {config.day_number(day)} ({day:%a %-d %b})"
-                      if config.TRIP_START <= day <= config.TRIP_END else f"{day:%a %-d %b}")
+        self.label = f"{config.day_label(day)} ({day:%a %-d %b})" if config.on_trip(day) else f"{day:%a %-d %b}"
 
     def fetch(self, shot, versions: tuple[str, ...], dest: pathlib.Path) -> pathlib.Path | None:
-        """Download the first version iCloud has. Links expire, so on a failure renew them once."""
+        """Download the first version iCloud has. Links expire, so after a failure renew them once."""
+        error = None
         for attempt in range(2):
-            try:
-                for version in versions:
+            for version in versions:
+                try:
                     got = icloud.fetch(self.api, shot, version, dest)
-                    if got:
-                        return got
-                return None
-            except (requests.RequestException, OSError):
-                if attempt:
-                    raise
+                except (requests.RequestException, OSError) as problem:
+                    error = problem
+                    continue
+                if got:
+                    return got
+            if error is None:
+                return None                     # iCloud holds none of these copies
+            if attempt == 0:
                 fresh = {s.id: s for s in icloud.shots_since(self.api, self.since)}
                 if shot.id in fresh:
                     shot.asset = fresh[shot.id].asset
-        return None
+        raise error
 
     def gather(self) -> list[dict]:
         """Small copies of everything, in time order, numbered C01.. and P01.."""
@@ -155,7 +161,7 @@ class Day:
                     photo_n += 1
                     row.update(id=f"P{photo_n:02d}", proxy=proxy, seconds=0.0, vertical=upright.height > upright.width)
             except Exception as error:          # one unreadable file must not sink the day
-                print(f"[skip] {shot.name}: {type(error).__name__}: {error}")
+                print(f"[skip] {shot.name}: {type(error).__name__}: {vault.clean(error)}")
                 continue
             rows.append(row)
         return rows
@@ -172,20 +178,39 @@ class Day:
         folder = self.work / "full"
         folder.mkdir(parents=True, exist_ok=True)
         got: dict[str, tuple] = {}
+        spent = 0
         for style in ("vlog", "cinematic"):
-            for shot in (resolved.get(style) or {}).get("shots", []):
+            edit = resolved.get(style)
+            if not edit:
+                continue
+            for shot in edit["shots"]:
                 row = shot["row"]
                 if row["kind"] == "photo":
                     shot["src"] = row["proxy"]
                     continue
                 if row["id"] not in got:
                     asset = row["shot"]
-                    order = ("medium", "original") if asset.size > config.ORIGINAL_MAX_BYTES else ("original", "medium")
-                    path = self.fetch(asset, order, folder / asset.name) or row["proxy"]
-                    got[row["id"]] = (path, media.probe(path))
+                    big = asset.size > config.ORIGINAL_MAX_BYTES or spent + asset.size > config.ORIGINALS_TOTAL_BYTES
+                    try:
+                        path = self.fetch(asset, ("medium", "original") if big else ("original", "medium"),
+                                          folder / asset.name) or row["proxy"]
+                        info = media.probe(path)
+                    except Exception as error:      # use the small copy rather than lose the shot
+                        print(f"[small copy used] {row['name']}: {type(error).__name__}: {vault.clean(error)}")
+                        path, info = row["proxy"], media.probe(row["proxy"])
+                    spent += path.stat().st_size
+                    if row["place"] is None and info["gps"]:        # the file itself says where it was shot
+                        row["place"] = places.name(info["gps"][0], info["gps"][1])
+                        row["alt"] = row["alt"] or info["gps"][2]
+                    got[row["id"]] = (path, info)
                 shot["src"], shot["info"] = got[row["id"]]
-                left = max(0.5, shot["info"]["duration"] - shot["a"])
-                shot["dur"] = int(min(shot["dur"], left) * config.FPS) / config.FPS
+                real = shot["info"]["duration"]
+                if abs(real - row["seconds"]) > max(0.5, 0.03 * row["seconds"]):
+                    shot["a"] *= real / row["seconds"]      # slo-mo: Apple's small copy runs on a stretched clock
+                shot["a"] = max(0.0, min(shot["a"], real - 0.6))
+                room = (real - shot["a"]) * render.slowdown(shot["info"], style)
+                shot["dur"] = max(1, int(min(shot["dur"], room) * config.FPS)) / config.FPS
+            edit["seconds"] = sum(s["dur"] for s in edit["shots"])
 
     def dress(self, resolved: dict, style: str) -> dict:
         """Add the title, place lines and music credit to an edit."""
@@ -242,7 +267,7 @@ class Day:
             try:
                 done = render.render(self.dress(resolved, style), size, self.work / style, f"{stem}-{style}")
             except Exception as error:
-                traceback.print_exc()
+                log_error(error)
                 bot.say(f"{self.label}: the {style} cut failed to render ({type(error).__name__}). The other cut is unaffected.")
                 continue
             length = f"{done['seconds'] // 60:.0f}:{done['seconds'] % 60:02.0f}"
@@ -255,12 +280,12 @@ class Day:
                 icloud.save_to_photos(self.api, done["master"])
                 kept.append("Photos")
             except Exception as error:
-                print(f"[photos] {type(error).__name__}: {error}")
+                print(f"[photos] {type(error).__name__}: {vault.clean(error)}")
                 try:
                     icloud.save_to_drive(self.api, done["master"])
                     kept.append("iCloud Drive")
                 except Exception as error2:
-                    print(f"[drive] {type(error2).__name__}: {error2}")
+                    print(f"[drive] {type(error2).__name__}: {vault.clean(error2)}")
             shutil.rmtree(self.work / style, ignore_errors=True)
         if not sent:
             bot.say(f"{self.label}: there was not enough usable footage for a video.")
@@ -293,19 +318,19 @@ def main() -> int:
     args.add_argument("--dry", action="store_true")
     args = args.parse_args()
 
+    today = dt.datetime.now(config.TZ).date()
+    if args.mode == "nightly" and today <= config.TRIP_START:
+        print("The trip has not produced a finished day yet.")
+        return 0
+    if os.environ.get("GITHUB_ACTIONS"):
+        logging.disable(logging.CRITICAL)       # libraries may log account details, and the job's log can be public
     secrets = vault.load()
     bot = Telegram(secrets["tg_token"], secrets["tg_chat"])
     if args.dry:
         bot.say = print
-    now = dt.datetime.now(config.TZ)
-    today = now.date()
-    if args.mode == "nightly":
-        if today <= config.TRIP_START:
-            print("The trip has not produced a finished day yet.")
-            return 0
-        if today > config.TRIP_END + dt.timedelta(days=config.LATE_DAYS + 1):
-            wind_down(secrets, bot)
-            return 0
+    if args.mode == "nightly" and today > config.TRIP_END + dt.timedelta(days=config.LATE_DAYS + 1):
+        wind_down(secrets, bot)
+        return 0
 
     work = pathlib.Path(tempfile.mkdtemp(prefix="sikkim-"))
     session_dir = work / "session"
@@ -328,7 +353,7 @@ def main() -> int:
                     work / day.isoformat(), since.astimezone(dt.timezone.utc), args.dry).run()
             except Exception as error:
                 failed = True
-                traceback.print_exc()
+                log_error(error)
                 bot.say(f"Something went wrong making {day:%a %-d %b} ({type(error).__name__}). I will try again on the next run.")
             finally:
                 shutil.rmtree(work / day.isoformat(), ignore_errors=True)
@@ -337,8 +362,8 @@ def main() -> int:
         note("idle")
     except Exception as error:
         failed = True
-        traceback.print_exc()
-        bot.say(f"The run stopped early ({type(error).__name__}: {str(error)[:150]}). I will try again on the next run.")
+        log_error(error)
+        bot.say(f"The run stopped early ({type(error).__name__}: {vault.clean(error)[:150]}). I will try again on the next run.")
     finally:
         if session_dir.exists() and any(session_dir.iterdir()):
             vault.store_put("session", vault.pack_dir(session_dir))

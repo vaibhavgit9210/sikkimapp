@@ -25,10 +25,21 @@ DRIVE_FOLDER = "Sikkim Vlogs"
 
 # A clip bigger than this is fetched as Apple's 720p copy instead of the original.
 ORIGINAL_MAX_BYTES = 900 * 1024 * 1024
+# ...and once a day's originals add up to this, the rest come as 720p too (the cloud machine's disk is small).
+ORIGINALS_TOTAL_BYTES = 7 * 1024 ** 3
 
 
 def day_number(day: dt.date) -> int:
     return (day - TRIP_START).days + 1
+
+
+def on_trip(day: dt.date) -> bool:
+    return TRIP_START <= day <= TRIP_END
+
+
+def day_label(day: dt.date) -> str:
+    """'Day 3' on the trip; a plain date for any other day (a test run before leaving)."""
+    return f"Day {day_number(day)}" if on_trip(day) else f"{day:%-d %B}"
 
 
 def shape(orientation: str) -> tuple[int, int]:

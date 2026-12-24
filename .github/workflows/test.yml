@@ -1,0 +1,29 @@
+name: test
+
+# Renders stand-in footage on the same kind of machine the nightly job uses.
+# No secrets and no personal footage are involved.
+on:
+  push:
+    branches: [main]
+    paths: ["pipeline/**", "tests/**", "fonts/**", "music/catalog.json", "requirements.txt", ".github/workflows/test.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - name: Install Python packages
+        run: pip install -q -r requirements.txt
+      - name: Run the tests
+        run: bash tests/ci.sh

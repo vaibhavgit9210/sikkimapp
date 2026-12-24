@@ -34,6 +34,7 @@ def cut(style):
             video("IMG_0004.MOV", 0.2, 3.0),
             photo("IMG_0008.JPG"),
             video("IMG_0005.MOV", 0.5, 2.5),
+            video("IMG_0009.MOV", 0.5, 2.0),
             video("IMG_0006.MOV", 2.0, 4.0, "voice", "Last words"),
         ],
         "music": track, "credit": f"Music: {track['title']} by {track['artist']} · CC BY 4.0",

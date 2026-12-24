@@ -119,7 +119,7 @@ def fetch(api, shot: Shot, version: str, dest: pathlib.Path) -> pathlib.Path | N
     if not url:
         return None
     tmp = dest.with_suffix(dest.suffix + ".part")
-    with api.photos.session.get(url, stream=True) as response:
+    with api.photos.session.get(url, stream=True, timeout=(30, 120)) as response:
         response.raise_for_status()
         with open(tmp, "wb") as out:
             for chunk in response.iter_content(1 << 20):

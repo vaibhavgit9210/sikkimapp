@@ -21,7 +21,7 @@ GRADE = {
                  "colorbalance=rs=-0.05:bs=0.06:rh=0.05:bh=-0.05,vignette=PI/5.5",
 }
 TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
-           "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv")
+           "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
 AMBIENT_GAIN = {"vlog": 0.30, "cinematic": 0.22}
 MUSIC_LUFS = {"vlog": -20.0, "cinematic": -15.0}
 
