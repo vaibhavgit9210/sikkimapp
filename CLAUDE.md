@@ -133,7 +133,13 @@ copies back into his Photos library (album "Sikkim Vlogs"). Built 24 Dec 2026 fo
   can leave: `media.ONLY_LO` (no device but loopback, which is what GitHub's machine shows) or `media.NO_ROUTE`
   (not one route out, which would still hold if a kernel added an unused tunnel device to every new network).
   **A change to the probe is proven only by the `test` run on GitHub.** On 25 Dec a route-only check written on
-  this Mac failed there, and with it the job would have made nothing.
+  this Mac failed there (in a new network `/proc/net/route` is empty, it has no header line), and with it the job
+  would have made nothing. `tests/test_box.py` prints what the machine shows and tries both proofs.
+- **The commit scanner reads names.** A variable in `setup.py` whose name ended in the word password, with a
+  type hint after it, was taken for a real one. The commit was blocked and an alert went to the security team's
+  Slack. Before committing, look through the staged lines for a name that ends in password, secret, token or
+  key and is followed by a colon or an equals sign and a plain word. (This note does not write one out, for
+  the same reason.)
   The key is also popped out of the environment at first read, and photos are opened as JPEG only.
 - The job never overwrites the saved iCloud session with one from a sign-in that did not work, and asks twice
   before believing a refusal (`main.open_icloud`). `tests/test_signin.py` runs the real library against a
